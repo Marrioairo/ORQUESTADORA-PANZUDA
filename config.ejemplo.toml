@@ -16,6 +16,9 @@ denegar = ["ejecutar_comando(*curl*)"]
 entorno_excluir = []
 # Instrucciones del proyecto: se carga el primero que exista en el directorio de trabajo (F4).
 instrucciones_proyecto = ["AGENTS.md", "KRISHNA.md", "CLAUDE.md"]
+# Respaldo (F4.5): si el modelo activo falla por saldo, clave, límite o caída, se sigue con el
+# siguiente de esta lista que use el mismo modo de herramientas. El cambio se queda para la sesión.
+respaldo = ["claude:claude-opus-5-5", "local:qwen2.5-coder:7b"]
 
 [proveedores.deepseek]
 tipo = "openai"
@@ -27,6 +30,20 @@ modelos = ["deepseek-chat", "deepseek-reasoner"]
 contexto = 65536          # tokens de la ventana: /contexto y el aviso al 80 % (ajústalo a tu modelo)
 # precio_entrada = 0.0    # $ por millón de tokens, para el coste estimado de /contexto; consulta la tarifa vigente
 # precio_salida = 0.0
+
+# Claude (API de Anthropic). Necesita créditos de Claude Console, NO la suscripción de claude.ai.
+# Credencial: `ant auth login` (sin clave_env) o una variable ANTHROPIC_API_KEY (con clave_env).
+[proveedores.claude]
+tipo = "anthropic"            # base_url por defecto: https://api.anthropic.com
+clave_env = "ANTHROPIC_API_KEY"   # quítala si usas `ant auth login`
+modelos = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+esfuerzo = "high"             # low | medium | high | xhigh | max (Opus 5.5 usa medium si no se indica)
+max_tokens = 64000
+pensamiento = "adaptativo"    # adaptativo | omitir (omitir: no se envía el parámetro thinking)
+reintentos = 2                # reintentos del SDK ante 429/5xx antes de saltar al respaldo
+contexto = 1000000
+precio_entrada = 4.0          # Opus 5.5, $ por millón de tokens (consulta la tarifa vigente)
+precio_salida = 20.0
 
 [proveedores.openrouter]
 tipo = "openai"

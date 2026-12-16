@@ -5,6 +5,7 @@ from __future__ import annotations
 import httpx
 
 from panzuda.config import Config, Perfil
+from panzuda.proveedores.anthropic import ProveedorAnthropic
 from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, Provider
 from panzuda.proveedores.ollama import ProveedorOllama
 from panzuda.proveedores.openai_compat import ProveedorOpenAI
@@ -20,5 +21,5 @@ def crear_proveedor(
     url_sobrescrita: str | None = None,
     transporte: httpx.AsyncBaseTransport | None = None,
 ) -> Provider:
-    clase = {"openai": ProveedorOpenAI, "ollama": ProveedorOllama}[perfil.tipo]
+    clase = {"openai": ProveedorOpenAI, "ollama": ProveedorOllama, "anthropic": ProveedorAnthropic}[perfil.tipo]
     return clase(perfil, config, redactor, url_sobrescrita, transporte)

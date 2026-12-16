@@ -16,6 +16,7 @@ EsquemaHerramienta = dict[str, Any]  # {"nombre", "descripcion", "parametros": J
 
 _MAX_CUERPO_ERROR = 500
 MAX_LECTURA_ERROR = 64 * 1024
+_FRASES_CUOTA = ("insufficient_quota", "exceeded your current quota", "billing", "credit balance")
 _FRASES_SIN_HERRAMIENTAS = (
     "does not support tools",
     "tools is not supported",
@@ -117,6 +118,8 @@ class ProveedorHTTP:
         if estado == 404:
             que = f"el modelo '{modelo}'" if modelo else "el recurso"
             return ErrorProveedor("modelo_no_existe", f"'{self.nombre}' no encuentra {que} (404): {detalle}")
+        if estado == 402 or (estado == 429 and _es_cuota(cuerpo)):
+            return ErrorProveedor("sin_saldo", f"'{self.nombre}' no tiene saldo o agotó su cuota ({estado}): {detalle}")
         if estado == 429:
             return ErrorProveedor("limite", f"'{self.nombre}' aplicó límite de peticiones (429): {detalle}")
         if estado >= 500:
@@ -137,6 +140,12 @@ class ProveedorHTTP:
                 'Prueba con herramientas = "json" en el perfil.',
             )
         return ErrorProveedor("respuesta_invalida", f"'{self.nombre}' respondió {estado}: {detalle}")
+
+
+def _es_cuota(cuerpo: str) -> bool:
+    """Un 429 por cuota o facturación agotada (no por ritmo de peticiones) se trata como sin_saldo."""
+    bajo = cuerpo.lower()
+    return any(f in bajo for f in _FRASES_CUOTA)
 
 
 def _extraer_mensaje(cuerpo: str) -> str:

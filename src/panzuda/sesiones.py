@@ -63,23 +63,24 @@ def misma_ruta(a: str | Path, b: str | Path) -> bool:
 # --- Redacción y serialización -------------------------------------------------------------
 
 
+def redactar_valor(valor: Any, redactar: Callable[[str], str]) -> Any:
+    """Redacta todo texto (claves incluidas) de una estructura JSON, de forma recursiva."""
+    if isinstance(valor, str):
+        return redactar(valor)
+    if isinstance(valor, list):
+        return [redactar_valor(x, redactar) for x in valor]
+    if isinstance(valor, dict):
+        return {redactar(k): redactar_valor(x, redactar) for k, x in valor.items()}
+    return valor
+
+
 def redactar_json(texto: str, redactar: Callable[[str], str]) -> str:
     """Redacta los valores de texto de un JSON sin romperlo; si no es JSON, redacta el texto (F4 §2.2)."""
     try:
         valor = json.loads(texto)
     except (ValueError, TypeError):
         return redactar(texto)
-
-    def recorrer(v: Any) -> Any:
-        if isinstance(v, str):
-            return redactar(v)
-        if isinstance(v, list):
-            return [recorrer(x) for x in v]
-        if isinstance(v, dict):
-            return {redactar(k): recorrer(x) for k, x in v.items()}
-        return v
-
-    redactado = recorrer(valor)
+    redactado = redactar_valor(valor, redactar)
     return texto if redactado == valor else json.dumps(redactado, ensure_ascii=False)
 
 
@@ -95,6 +96,7 @@ def mensaje_a_dict(m: Mensaje, redactar: Callable[[str], str]) -> dict[str, Any]
         "id_llamada": m.id_llamada,
         "nombre_herramienta": m.nombre_herramienta,
         "es_resultado": m.es_resultado,
+        "extra": redactar_valor(m.extra, redactar) if m.extra else None,
     }
 
 
@@ -133,7 +135,16 @@ def mensaje_de_dict(d: Any) -> Mensaje:
         id_llamada=_opcional(d, "id_llamada"),
         nombre_herramienta=_opcional(d, "nombre_herramienta"),
         es_resultado=bool(d.get("es_resultado")),
+        extra=_extra(d.get("extra")),
     )
+
+
+def _extra(valor: Any) -> dict[str, Any] | None:
+    if valor is None:
+        return None
+    if not isinstance(valor, dict):
+        raise ValueError("'extra' debe ser un objeto o null")
+    return valor
 
 
 def reparar(historial: list[Mensaje]) -> list[Mensaje]:

@@ -13,6 +13,8 @@ from panzuda.contexto import bloque_resumen
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro
 from panzuda.herramientas.esquema import validar
 from panzuda.mensajes import (
+    BloquesProveedor,
+    CambioProveedor,
     ErrorProveedor,
     Evento,
     Fin,
@@ -82,6 +84,7 @@ class _Respuesta:
     razonamiento: str = ""
     llamadas: list[LlamadaHerramienta] = field(default_factory=list)
     error: ErrorProveedor | None = None
+    extra: dict[str, Any] | None = None  # bloques originales del proveedor (F4.5 §2.4)
 
 
 def truncar(texto: str, limite: int = MAX_RESULTADO) -> str:
@@ -246,7 +249,7 @@ class Conversacion:
                 llamadas, errores_formato = protocolo_json.extraer(r.texto)
 
             if not llamadas and not errores_formato:
-                self.historial.append(Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None))
+                self.historial.append(Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None, extra=r.extra))
                 return ResultadoTurno(True, texto=r.texto, uso=uso, pasos=paso)
 
             if opciones is None or opciones.modo == "ninguno":
@@ -264,7 +267,13 @@ class Conversacion:
                 self.historial.append(Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None))
             else:
                 self.historial.append(
-                    Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None, llamadas=list(llamadas))
+                    Mensaje(
+                        "assistant",
+                        r.texto,
+                        razonamiento=r.razonamiento or None,
+                        llamadas=list(llamadas),
+                        extra=r.extra,
+                    )
                 )
             self._pendientes = list(llamadas)
             self._modo_pendientes = opciones.modo
@@ -334,6 +343,11 @@ class Conversacion:
                 r.llamadas.append(evento)
             elif isinstance(evento, Uso):
                 uso = evento
+            elif isinstance(evento, BloquesProveedor):
+                r.extra = {evento.proveedor: evento.bloques}
+            elif isinstance(evento, CambioProveedor):
+                # El respaldo repite el paso con otro proveedor: lo recibido hasta aquí se descarta.
+                r, texto, razonamiento, uso = _Respuesta(), [], [], None
             elif isinstance(evento, ErrorProveedor):
                 r.error = evento
                 break
