@@ -1,7 +1,7 @@
 # Spec F4.6: cadena con todos los proveedores y espera cuando fallan todos
 
 - **Fecha:** 2026-12-16
-- **Estado:** revisión 1, pendiente de la revisión Goldfish.
+- **Estado:** revisión 2, con los hallazgos de la revisión Goldfish de la spec (§5).
 - **Base:** F4.5 (`claude/f45-claude-respaldo`, PR #5).
 - **Petición del usuario:** "nos debe dejar agregar los proveedores que queramos para que las acciones o tareas nunca se interrumpan". Eligió dos cambios: **cadena con todos** y **esperar si todos fallan**.
 - **Método:** TDD, código limpio, QA-01 a QA-05 y revisiones Goldfish de la spec y de la diff.
@@ -28,7 +28,7 @@ Panzuda nunca estuvo limitado a los proveedores del ejemplo. Admite cualquier n�
 respaldo = ["claude:claude-opus-5-5", "*"]
 espera_respaldo_max_s = 1800
 ```
-- **`"*"` en `respaldo`:** se sustituye por todos los modelos declarados (`modelos = [...]`) de todos los perfiles, en el orden del archivo (perfil a perfil, modelo a modelo), salvo los que ya estén en la cadena.
+- **`"*"` en `respaldo`:** se sustituye por todos los modelos declarados (`modelos = [...]`) de todos los perfiles, en el orden del archivo (perfil a perfil, modelo a modelo), salvo los que ya estén en la cadena (el principal incluido).
   - Los perfiles sin `modelos` solo entran si se nombran explícitamente (`"local:qwen2.5-coder:7b"`): panzuda no consulta la red para construir la cadena.
   - `"*"` puede aparecer como mucho una vez; si aparece dos veces es un error de configuración.
 - **`espera_respaldo_max_s`** (entero ≥ 0, por defecto 1800): tiempo total máximo de espera dentro de un paso. `0` desactiva la espera.
@@ -36,26 +36,33 @@ espera_respaldo_max_s = 1800
 
 ### 2.2 Cadena
 - **`Config.cadena(principal) -> list[str]`:** devuelve `[principal]` seguido de `respaldo` con `"*"` expandido, sin duplicados.
-- **Principal:** el modelo que eligió el usuario (`modelo_por_defecto`, `--model`, `/model`, o el último modelo de una sesión reanudada). `Estado.principal` lo guarda.
-- **Cadena persistente:** `Estado` conserva un `ProveedorConRespaldo` entre turnos y lo reconstruye solo cuando cambia el principal o la URL de un perfil (`/proveedor url`).
-  - Un salto mueve el eslabón activo y la etiqueta visible (`Estado.perfil` y `Estado.modelo`), pero **no** el principal.
-  - El orden circular de F4.5 hace que, desde el activo, se pruebe el resto y después el principal.
-- **`/model X`:** X pasa a ser el principal y el activo; la cadena se reconstruye.
+- **Principal:** el modelo que eligió el usuario. `Estado.principal` lo guarda.
+- **Dos caminos separados:**
+  - `elegir_modelo(texto)` (`/model`, `--model`, `modelo_por_defecto`, reanudar) fija el principal **y** el activo.
+  - `_cambiar_por_respaldo(etiqueta)` (solo el respaldo) mueve el activo (`Estado.perfil` y `Estado.modelo`) y lo registra en la sesión; el principal no cambia.
+  - Al reanudar una sesión, el principal es el último modelo registrado en ella, que puede ser un respaldo. Se acepta: es el modelo con el que el usuario terminó.
+- **Cadena persistente, construida en `proveedor_turno`:** `Estado` guarda el `ProveedorConRespaldo` con una clave `(principal, cadena, urls fijadas, espera)`. Si la clave cambia (`/model`, `/proveedor url`, `config.respaldo` modificado), se reconstruye **conservando como activo el eslabón de la etiqueta actual** si sigue en la cadena; si no, el principal. Así etiqueta, uso y proveedor real nunca se desincronizan.
+- **Orden circular** (F4.5): activo, activo+1, …, último, principal (índice 0), 1, …, activo−1.
 
 ### 2.3 Espera cuando fallan todos
 - **Vuelta:** recorrer una vez los candidatos del mismo modo de herramientas, empezando por el activo (F4.5).
 - **Errores pasajeros:** `limite` y `sin_conexion`. Los demás errores que saltan (`sin_saldo`, `autenticacion`, `configuracion`, `modelo_no_existe`, `sin_herramientas`) no se arreglan esperando.
-- **Regla:** si en una vuelta todos fallan y alguno con un error pasajero, y la espera acumulada más la siguiente no supera `espera_respaldo_max_s`:
+- **Constructor de `ProveedorConRespaldo`:** por defecto `espera_max_s=0` (sin espera), `dormir=asyncio.sleep` y `reloj=time.monotonic`. Solo `Estado` pasa `config.espera_respaldo_max_s`; así las pruebas de F4.5 no cambian de comportamiento.
+- **Vueltas siguientes:** dentro de la misma petición, los eslabones que fallaron con un error permanente no se vuelven a llamar.
+- **Tope con el reloj real:** el tiempo se mide con `reloj()` desde el primer fallo de todos (incluye timeouts y reintentos del SDK, no solo el sueño).
+- **Regla:** si en una vuelta todos los eslabones llamados fallan, alguno con un error pasajero, y `transcurrido + siguiente espera ≤ espera_respaldo_max_s`:
   1. Se emite `EsperaProveedor(segundos, intento, error)`.
   2. Se espera (`asyncio.sleep`, cancelable).
   3. Se repite la vuelta desde el activo.
 - **Espera creciente:** 10 s, 20 s, 40 s, … con un tope de 300 s por espera.
-- **Si no se puede esperar más:** el error final es el del último eslabón, con la lista de los intentados y, si hubo esperas, el total esperado.
+- **Si no se puede esperar más:** el error final es el **último error pasajero** (si lo hubo; si no, el último), con la lista de los intentados y, si hubo esperas, el total esperado. Así `-p` da el tipo y el código del motivo real.
+- **Cadena de un solo eslabón** (p. ej. `respaldo = ["*"]` con un único modelo declarado): también espera.
 - **Ctrl+C** durante la espera cancela el turno como cualquier otra cancelación (el historial se repara, F3/F4).
 - **En `-p`:** el aviso va a stderr y `--timeout` sigue mandando.
-- **Pintor:** `Aviso: fallaron todos los modelos (<tipo>: <mensaje>). Reintento <n> en <s> s; Ctrl+C cancela.`
-- **`Conversacion._recibir`:** trata `EsperaProveedor` como `CambioProveedor`: descarta lo recibido en el paso.
-- **Pruebas:** la función de espera se inyecta (`dormir`) para no esperar de verdad.
+- **Pintor** (también en `-p`, antes del filtro de texto): `Aviso: fallaron todos los modelos (<tipo>: <mensaje>). Reintento <n> en <s> s; Ctrl+C cancela.`
+- **`Conversacion._recibir`:** trata `EsperaProveedor` como `CambioProveedor`: descarta lo recibido en el paso, también su uso (no se contabiliza el uso de intentos descartados, igual que en F4.5).
+- **Pruebas:** `dormir` y `reloj` se inyectan para no esperar de verdad (`Estado.dormir` es un atributo de clase que las pruebas sustituyen).
+- **Modos mezclados:** si el principal es `json`, `"*"` solo aporta los perfiles `json` (filtro de F4.5). Se documenta; no se avisa (fuera de alcance, §1.2).
 
 ## 3. Pruebas (antes que el código)
 - **Config:**
@@ -80,3 +87,20 @@ espera_respaldo_max_s = 1800
 2. Si todos fallan con un límite o una caída, la tarea espera y sigue sola cuando uno vuelve, dentro de `espera_respaldo_max_s`; Ctrl+C la cancela.
 3. Sin `respaldo`, todo se comporta como en F4 (no se cambia ninguna prueba existente).
 4. 3.11 y 3.13 en verde, ruff limpio, e2e en verde, CI en verde y Goldfish sin Blocker ni Major.
+
+## 5. Revisión Goldfish de la spec (revisión 1 → 2)
+| # | Severidad | Hallazgo | Resolución |
+|---|---|---|---|
+| M1 | Major | Un constructor con espera por defecto haría esperar de verdad a una prueba de F4.5. | Por defecto `espera_max_s=0`; solo `Estado` activa la espera (§2.3). |
+| M2 | Major | No se separaba principal de activo: un salto habría cambiado el principal. | Dos caminos explícitos (§2.2), con pruebas. |
+| M3 | Major | Reconstruir por `/proveedor url` volvía al índice 0 sin avisar: etiqueta y uso desincronizados. | Se reconstruye conservando el activo por etiqueta (§2.2). Prueba: salto → URL → turno. |
+| M4 | Major | Esperas inútiles: se repetían eslabones permanentes y el tope solo medía el sueño. | Los permanentes no se repiten; tope con reloj real (§2.3). Pruebas. |
+| m1 | Minor | El error final podía no ser el motivo real. | Último error pasajero. |
+| m2 | Minor | Construir la cadena en `elegir_modelo` rompía "sin respaldo = F4". | Se construye en `proveedor_turno` con clave. |
+| m3 | Minor | Reanudar convierte el último respaldo en principal. | Declarado y aceptado (§2.2). |
+| m4 | Minor | Cadena de un solo eslabón. | También espera; prueba. |
+| m5 | Minor | El aviso no saldría en `-p`. | Va antes del filtro; prueba con `-p`. |
+| m6 | Minor | Modos mezclados con `"*"`. | Documentado (§2.3). |
+| m7 | Minor | Espera tras un paso con herramientas y Ctrl+C. | Prueba: se conserva el paso 1 y el `user` no se duplica. |
+| m8 | Minor | Uso de intentos descartados. | Declarado (§2.3). |
+| Nits | Nit | Orden circular, principal duplicado, perfiles sin clave. | Redactados; los perfiles sin clave fallan como permanentes y no se repiten. |

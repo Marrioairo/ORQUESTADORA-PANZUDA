@@ -90,6 +90,15 @@ class CambioProveedor:
     error: ErrorProveedor
 
 
+@dataclass
+class EsperaProveedor:
+    """Fallaron todos los de la cadena: se espera ``segundos`` antes de la vuelta ``intento`` + 1 (F4.6 §2.3)."""
+
+    segundos: float
+    intento: int
+    error: ErrorProveedor
+
+
 Evento = (
     TextoDelta
     | RazonamientoDelta
@@ -99,6 +108,7 @@ Evento = (
     | ErrorProveedor
     | BloquesProveedor
     | CambioProveedor
+    | EsperaProveedor
 )
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from rich.console import Console
 
 from panzuda.config import Config, ErrorConfig, Perfil, cargar
 from panzuda.conversacion import Conversacion
-from panzuda.mensajes import ErrorProveedor, EsperaProveedor, Fin, Mensaje, TextoDelta
+from panzuda.mensajes import ErrorProveedor, EsperaProveedor, Fin, LlamadaHerramienta, Mensaje, TextoDelta
 from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
 from panzuda.proveedores.simulado import ProveedorSimulado
 from panzuda.repl import Estado, turno
@@ -25,18 +26,26 @@ CAIDA = ErrorProveedor("sin_conexion", "caído")
 
 
 class Dormir:
-    """Sustituye a asyncio.sleep: registra las esperas sin esperar."""
+    """Sustituye a asyncio.sleep: registra las esperas y avanza un reloj simulado, sin esperar."""
 
     def __init__(self) -> None:
         self.esperas: list[float] = []
+        self.ahora = 0.0
 
     async def __call__(self, segundos: float) -> None:
         self.esperas.append(segundos)
+        self.ahora += segundos
+
+    def reloj(self) -> float:
+        return self.ahora
 
 
-def cadena(*proveedores: ProveedorSimulado, espera_max: int = 1800, dormir=None) -> ProveedorConRespaldo:
+def cadena(*proveedores: ProveedorSimulado, espera_max: int = 1800, dormir=None, reloj=None) -> ProveedorConRespaldo:
     eslabones = [Eslabon(f"p{i}:m{i}", p, f"m{i}", "nativo") for i, p in enumerate(proveedores)]
-    return ProveedorConRespaldo(eslabones, espera_max=espera_max, dormir=dormir or Dormir())
+    dormir = dormir or Dormir()
+    reloj = reloj or getattr(dormir, "reloj", None)
+    extra = {"reloj": reloj} if reloj else {}
+    return ProveedorConRespaldo(eslabones, espera_max_s=espera_max, dormir=dormir, **extra)
 
 
 async def recoger(proveedor) -> list:
@@ -107,14 +116,16 @@ async def test_espera_creciente_con_tope_total() -> None:
 
 async def test_tope_de_cada_espera() -> None:
     dormir = Dormir()
-    p = cadena(ProveedorSimulado([[CAIDA]] * 8), espera_max=100_000, dormir=dormir)
+    p = cadena(ProveedorSimulado([[CAIDA]] * 8), espera_max=700, dormir=dormir)
     await recoger(p)
-    assert dormir.esperas[:6] == [10, 20, 40, 80, 160, 300]
+    assert dormir.esperas == [10, 20, 40, 80, 160, 300]  # a los 610 s, otros 300 superan 700
 
 
 async def test_solo_errores_permanentes_no_espera() -> None:
     dormir = Dormir()
-    p = cadena(ProveedorSimulado([[SIN_SALDO]]), ProveedorSimulado([[ErrorProveedor("autenticacion", "x")]]), dormir=dormir)
+    p = cadena(
+        ProveedorSimulado([[SIN_SALDO]]), ProveedorSimulado([[ErrorProveedor("autenticacion", "x")]]), dormir=dormir
+    )
     eventos = await recoger(p)
     assert dormir.esperas == [] and eventos[-1].tipo == "autenticacion"
 
@@ -208,3 +219,96 @@ async def test_sin_respaldo_no_hay_espera(tmp_path: Path) -> None:
     estado, _ = estado_para(tmp_path, {"a": a}, [])
     resultado = await turno(estado, "uno")
     assert resultado.error.tipo == "limite" and estado.dormir.esperas == []
+
+
+# --- Hallazgos de la revisión Goldfish de la spec (§5) ------------------------------------
+
+
+async def test_por_defecto_no_espera() -> None:
+    p = ProveedorConRespaldo([Eslabon("a:m", ProveedorSimulado([[LIMITE]]), "m", "nativo")])
+    eventos = await recoger(p)
+    assert eventos[-1].tipo == "limite" and not any(isinstance(e, EsperaProveedor) for e in eventos)
+
+
+async def test_permanentes_no_se_repiten_tras_esperar() -> None:
+    a = ProveedorSimulado([[SIN_SALDO]])
+    b = ProveedorSimulado([[LIMITE], [TextoDelta("ok"), Fin("stop")]])
+    p = cadena(a, b)
+    eventos = await recoger(p)
+    assert len(a.peticiones) == 1 and len(b.peticiones) == 2
+    assert [e.texto for e in eventos if isinstance(e, TextoDelta)] == ["ok"] and p.etiqueta_activa == "p1:m1"
+
+
+async def test_tope_con_el_reloj_real() -> None:
+    instantes = iter([0.0, 30.0, 30.0, 30.0])
+    dormir = Dormir()
+    p = cadena(ProveedorSimulado([[CAIDA]] * 3), espera_max=35, dormir=dormir, reloj=lambda: next(instantes))
+    await recoger(p)
+    assert dormir.esperas == [10]  # a los 30 s reales, 30 + 20 > 35: no se espera más
+
+
+async def test_error_final_es_el_ultimo_pasajero() -> None:
+    p = cadena(ProveedorSimulado([[LIMITE]]), ProveedorSimulado([[ErrorProveedor("autenticacion", "x")]]), espera_max=0)
+    eventos = await recoger(p)
+    assert eventos[-1].tipo == "limite"
+
+
+async def test_cambiar_url_conserva_el_activo(tmp_path: Path) -> None:
+    a = ProveedorSimulado([[SIN_SALDO]])
+    b = ProveedorSimulado([[TextoDelta("b1"), Fin("stop")], [TextoDelta("b2"), Fin("stop")]])
+    estado, _ = estado_para(tmp_path, {"a": a, "b": b}, ["b:m"])
+    await turno(estado, "uno")
+    estado.fijar_url("a", "https://otra.example/v1")
+    resultado = await turno(estado, "dos")
+    assert resultado.texto == "b2" and estado.etiqueta == "b:m" and len(a.peticiones) == 1
+
+
+async def test_salto_no_cambia_el_principal_y_model_si(tmp_path: Path) -> None:
+    a = ProveedorSimulado([[SIN_SALDO]])
+    b = ProveedorSimulado([[TextoDelta("b"), Fin("stop")]])
+    estado, _ = estado_para(tmp_path, {"a": a, "b": b}, ["b:m"])
+    await turno(estado, "uno")
+    assert (estado.principal, estado.etiqueta) == ("a:m", "b:m")
+    estado.elegir_modelo("b:m")
+    assert (estado.principal, estado.etiqueta) == ("b:m", "b:m")
+
+
+async def test_espera_tras_un_paso_con_herramientas_y_ctrl_c(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hola", encoding="utf-8")
+    llamada = LlamadaHerramienta("c1", "leer_archivo", json.dumps({"ruta": "a.txt"}))
+    a = ProveedorSimulado([[llamada, Fin("tool_calls")], [LIMITE]])
+    estado, _ = estado_para(tmp_path, {"a": a}, ["*"])
+
+    async def eterno(_s: float) -> None:
+        await asyncio.Event().wait()
+
+    estado.dormir = eterno
+    tarea = asyncio.ensure_future(
+        estado.conversacion.turno(estado.proveedor_turno(), "m", "lee", None, estado.opciones())
+    )
+    await asyncio.sleep(0.1)
+    tarea.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tarea
+    roles = [m.rol for m in estado.conversacion.historial]
+    assert roles[:3] == ["user", "assistant", "tool"] and roles.count("user") == 1
+
+
+def test_p_avisa_de_la_espera_en_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    from panzuda.cli import main
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "datos"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "datos"))
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        'modelo_por_defecto = "a:m"\nrespaldo = ["*"]\n'
+        "[proveedores.a]\ntipo='openai'\nbase_url='https://a.example/v1'\nmodelos=['m']\n",
+        encoding="utf-8",
+    )
+    simulado = ProveedorSimulado([[LIMITE], [TextoDelta("ok"), Fin("stop")]])
+    monkeypatch.setattr(Estado, "proveedor", lambda self, nombre: simulado)
+    monkeypatch.setattr(Estado, "dormir", Dormir())
+    assert main(["--config", str(config), "-p", "tarea"]) == 0
+    salida = capsys.readouterr()
+    assert salida.out == "ok\n" and "fallaron todos los modelos" in salida.err

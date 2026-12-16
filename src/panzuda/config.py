@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from panzuda.seguridad import es_loopback, host_de, is_secure_endpoint
 
 TIPOS = ("openai", "ollama", "anthropic")
+TODOS = "*"  # en respaldo: todos los modelos declarados (F4.6 §2.1)
 URL_ANTHROPIC = "https://api.anthropic.com"
 NIVELES_ESFUERZO = ("low", "medium", "high", "xhigh", "max")
 MODOS_PENSAMIENTO = ("adaptativo", "omitir")
@@ -115,6 +116,21 @@ class Config:
     instrucciones_proyecto: list[str] = field(default_factory=lambda: ["AGENTS.md", "KRISHNA.md", "CLAUDE.md"])
     # Cadena de respaldo "perfil:modelo" si el modelo activo se queda sin saldo o falla (F4.5 §3).
     respaldo: list[str] = field(default_factory=list)
+    # Tope de tiempo real esperando cuando fallan todos los de la cadena; 0 = sin espera (F4.6 §2.3).
+    espera_respaldo_max_s: int = 1800
+
+    def cadena(self, principal: str) -> list[str]:
+        """El principal y después ``respaldo`` con ``"*"`` expandido, sin duplicados (F4.6 §2.2)."""
+        if not self.respaldo:
+            return [principal]
+        salida = [principal]
+        for entrada in self.respaldo:
+            candidatos = self._declarados() if entrada == TODOS else [_normalizar(entrada, self.perfiles)]
+            salida.extend(c for c in candidatos if c not in salida)
+        return salida
+
+    def _declarados(self) -> list[str]:
+        return [f"{nombre}:{modelo}" for nombre, perfil in self.perfiles.items() for modelo in perfil.modelos]
 
     def variables_protegidas(self) -> frozenset[str]:
         """clave_env y base_url_env de todos los perfiles: nunca llegan a ejecutar_comando (spec §5)."""
@@ -283,6 +299,7 @@ def cargar(ruta: Path | None = None) -> Config:
         "entorno_excluir",
         "instrucciones_proyecto",
         "respaldo",
+        "espera_respaldo_max_s",
     }
     desconocidas = set(datos) - conocidas
     if desconocidas:
@@ -322,12 +339,20 @@ def cargar(ruta: Path | None = None) -> Config:
         if any("/" in n or "\\" in n or n in (".", "..") for n in listas["instrucciones_proyecto"]):
             raise ErrorConfig(f"{ruta}: 'instrucciones_proyecto' solo admite nombres de archivo, sin rutas.")
         config.instrucciones_proyecto = listas["instrucciones_proyecto"]
+    if listas["respaldo"].count(TODOS) > 1:
+        raise ErrorConfig(f"{ruta}: respaldo: {TODOS!r} solo puede aparecer una vez.")
     for entrada in listas["respaldo"]:
+        if entrada == TODOS:
+            continue
         try:
             separar_modelo(entrada, perfiles)
         except ErrorConfig as e:
             raise ErrorConfig(f"{ruta}: respaldo {entrada!r}: {e}") from None
     config.respaldo = listas["respaldo"]
+    espera = datos.get("espera_respaldo_max_s", config.espera_respaldo_max_s)
+    if isinstance(espera, bool) or not isinstance(espera, int) or espera < 0:
+        raise ErrorConfig(f"{ruta}: 'espera_respaldo_max_s' debe ser un entero ≥ 0 (segundos).")
+    config.espera_respaldo_max_s = espera
     defecto = datos.get("modelo_por_defecto")
     if defecto is None:
         config.avisos.append("No hay modelo_por_defecto: elige uno con /model perfil:modelo.")
@@ -340,6 +365,11 @@ def cargar(ruta: Path | None = None) -> Config:
     if not perfiles:
         config.avisos.append(f"{ruta} no define ningún perfil en [proveedores].")
     return config
+
+
+def _normalizar(texto: str, perfiles: Mapping[str, Perfil]) -> str:
+    perfil, modelo = separar_modelo(texto, perfiles)
+    return f"{perfil}:{modelo}"
 
 
 def separar_modelo(texto: str, perfiles: Mapping[str, Perfil]) -> tuple[str, str]:
