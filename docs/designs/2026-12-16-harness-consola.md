@@ -74,9 +74,16 @@ seguridad.py (is_secure_endpoint, redacción de secretos)
 ```python
 class Provider(Protocol):
     nombre: str
+
     async def listar_modelos(self) -> list[str]: ...
-    def chat(self, mensajes: list[Mensaje], herramientas: list[EsquemaHerramienta],
-             modelo: str, *, cancelar: asyncio.Event | None = None) -> AsyncIterator[Evento]: ...
+    def chat(
+        self,
+        mensajes: list[Mensaje],
+        herramientas: list[EsquemaHerramienta],
+        modelo: str,
+        *,
+        cancelar: asyncio.Event | None = None,
+    ) -> AsyncIterator[Evento]: ...
 ```
 
 `Evento` puede ser:
@@ -165,9 +172,10 @@ arranque = ["llama-server", "-m", "C:/modelos/Bonsai-8B-Q1_0.gguf", "--host", "1
 - **`herramientas = "ninguno"`:** solo chat. Las herramientas no se ofrecen, y el harness lo indica en `/tools`.
 - **Detección del modo.** Si un perfil `nativo` recibe un error de la API que indica que no admite `tools`, el harness lo dice y sugiere `herramientas = "json"`. No cambia de modo en silencio.
 - **Razonamiento.** El texto de `reasoning_content`, de `deepseek-reasoner` y de otros modelos que lo devuelvan, se muestra atenuado.
-  - Si se reenvía o no se decide por perfil, con `reenviar_razonamiento = "nunca" | "dentro_del_turno"`; el valor por defecto es `"nunca"`.
-  - `dentro_del_turno` conserva el razonamiento entre los pasos con herramientas de un mismo turno y lo elimina al empezar un turno nuevo. Es lo que exige el modo thinking con herramientas de DeepSeek.
-  - Antes de F1 hay que comprobar cuál exige hoy la documentación de DeepSeek; no está verificado en esta spec.
+  - Si se reenvía o no se decide por perfil, con `reenviar_razonamiento = "nunca" | "dentro_del_turno" | "siempre"`; el valor por defecto es `"nunca"`.
+  - `dentro_del_turno` conserva el razonamiento entre los pasos con herramientas de un mismo turno y lo elimina al empezar un turno nuevo.
+  - `siempre` reenvía el `reasoning_content` de todos los mensajes del asistente en todas las peticiones siguientes.
+  - **Verificado el 2026-12-16** en la guía "Thinking Mode" de DeepSeek (api-docs.deepseek.com/guides/thinking_mode): cuando la petición incluye `tools`, DeepSeek exige reenviar `reasoning_content` en todas las peticiones siguientes y, si falta, responde 400. Por eso el perfil de DeepSeek usa `"siempre"`.
 
 ### 3.5 Tiempos máximos
 - Conexión: 10 s.
@@ -334,7 +342,7 @@ denegar  = ["ejecutar_comando(*rm -rf*)", "ejecutar_comando(*Remove-Item*-Recurs
   - Límite de pasos.
   - Fragmentos de llamada en streaming acumulados.
   - El protocolo JSON: un bloque válido, un bloque inválido seguido de corrección, y dos inválidos que dan error.
-  - `reasoning_content` no se reenvía con `"nunca"`. Con `"dentro_del_turno"` se conserva entre pasos del mismo turno y se elimina al empezar un turno nuevo.
+  - `reasoning_content` no se reenvía con `"nunca"`. Con `"dentro_del_turno"` se conserva entre pasos del mismo turno y se elimina al empezar un turno nuevo. Con `"siempre"` se reenvía en todas las peticiones.
   - Herramientas de lectura con rangos, binarios y truncado.
   - Escape del directorio de trabajo con `..`, enlace simbólico, ruta absoluta y UNC, todo denegado.
   - `solo_lectura` deniega la escritura.
