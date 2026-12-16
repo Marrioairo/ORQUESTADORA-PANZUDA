@@ -217,8 +217,11 @@ _INVISIBLES = {
         0x2029,
         0x061C,
         *range(0x200B, 0x2010),
-        0x2060,
+        *range(0x2060, 0x2065),  # WORD JOINER y operadores invisibles
         0xFEFF,
+        0x00AD,  # guion blando
+        0x3164,  # relleno Hangul
+        *range(0xE0000, 0xE0080),  # etiquetas Unicode
     ]
     if c not in (0x0A, 0x09)
 }

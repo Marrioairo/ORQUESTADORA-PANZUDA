@@ -319,3 +319,9 @@ async def test_confirmacion_no_pinta_emojis_ni_anchura_cero() -> None:
     texto = salida.getvalue()
     assert "❌" not in texto and "⚠" not in texto and ":x:" in texto and ":warning:" in texto
     assert "​" not in texto and "\\u200b" in texto
+
+
+def test_visible_escapa_otros_invisibles() -> None:
+    from panzuda.repl import visible
+
+    assert visible("a\u00adb\u2062c\U000e0041d\u3164e") == "a\\xadb\\u2062c\\ue0041d\\u3164e"
