@@ -187,12 +187,13 @@ async def _buscar_rg(rg: str, regex: str, base: Path, glob: str | None, ctx: Con
     errores = asyncio.ensure_future(proceso.stderr.read())  # se drena entero: rg no puede bloquearse
     lineas: list[str] = []
 
-    async def leer() -> None:
+    async def leer() -> bool:
+        """Lee la salida de rg. Devuelve True si se cortó al llegar al tope de coincidencias."""
         assert proceso.stdout is not None
-        while len(lineas) <= MAX_COINCIDENCIAS:
+        while True:
             crudo = await proceso.stdout.readline()
             if not crudo:
-                return
+                return False
             texto = crudo.decode("utf-8", "replace").rstrip("\r\n")
             ruta, sep, resto = texto.partition("\0")
             if not sep:
@@ -203,23 +204,29 @@ async def _buscar_rg(rg: str, regex: str, base: Path, glob: str | None, ctx: Con
             if es_sensible(rel):
                 continue
             lineas.append(f"{rel}:{resto}")
+            if len(lineas) > MAX_COINCIDENCIAS:
+                return True
 
+    cortado = True  # si algo falla o se cancela, hay que matar el proceso
     try:
-        await asyncio.wait_for(leer(), TIMEOUT_BUSCAR_S)
+        cortado = await asyncio.wait_for(leer(), TIMEOUT_BUSCAR_S)
     except TimeoutError:
         raise ErrorHerramienta(f"buscar superó {TIMEOUT_BUSCAR_S} s; acota con 'ruta' o 'glob'.") from None
     finally:
-        if proceso.returncode is None:
+        # Solo se mata si se cortó la lectura antes de tiempo; si rg terminó solo, se espera
+        # su código de salida real (matarlo aquí falsearía el código).
+        if cortado and proceso.returncode is None:
             proceso.kill()
-        await proceso.wait()
+        codigo = await proceso.wait()
         error = await errores
     if lineas:
         return _formatear_coincidencias(lineas)
     if base.is_file() and es_sensible(ctx.confinamiento.relativa(base)):
         return "(excluido: el archivo puede contener secretos; usa leer_archivo, que pide permiso)"
-    if proceso.returncode in (0, 1, -9, 137) or proceso.returncode is None:
+    if codigo in (0, 1):  # 0: hubo coincidencias (quizá todas filtradas); 1: ninguna
         return "(sin coincidencias)"
-    raise ErrorHerramienta(f"buscar falló: {error.decode('utf-8', 'replace').strip()[:500]}")
+    detalle = error.decode("utf-8", "replace").strip()[:500] or "sin mensaje"
+    raise ErrorHerramienta(f"buscar falló (código {codigo}): {detalle}")
 
 
 def _buscar_python(regex: str, base: Path, glob: str | None, ctx: Contexto) -> str:
