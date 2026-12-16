@@ -118,7 +118,7 @@ def test_archivo_truncado_se_continua_sin_contaminar(tmp_path: Path) -> None:
     with s.ruta.open("ab") as f:
         f.write(b'{"v": 1, "tipo": "mensajes", "mensajes": [{"rol"')  # el proceso murió escribiendo
     datos = sesiones.leer(s.ruta)
-    s2 = Sesion.continuar(datos, sin)
+    s2, datos = Sesion.continuar(datos, sin)
     s2.guardar_historial([*datos.historial, Mensaje("user", "c"), Mensaje("assistant", "d")])
     s2.cerrar()
     datos2 = sesiones.leer(s.ruta)
@@ -298,6 +298,58 @@ async def test_turno_cancelado_se_persiste_paso_a_paso_y_reparado(tmp_path: Path
     assert [m.rol for m in sesiones.leer(datos.ruta).historial] == ["user", "assistant", "tool"]
 
 
+async def test_paso_cortado_a_mitad_se_guarda_completo_y_reparado(tmp_path: Path, monkeypatch) -> None:
+    from panzuda.conversacion import Conversacion
+
+    (tmp_path / "a.txt").write_text("hola", encoding="utf-8")
+    original = Conversacion._ejecutar
+    colgada = asyncio.Event()
+
+    async def ejecutar(self, ll, opciones, avisar):
+        if ll.id == "c2":  # la segunda llamada del paso se queda colgada ejecutándose
+            colgada.set()
+            await asyncio.Event().wait()
+        return await original(self, ll, opciones, avisar)
+
+    monkeypatch.setattr(Conversacion, "_ejecutar", ejecutar)
+    pasos = [
+        [llamada("c1", "leer_archivo", ruta="a.txt"), llamada("c2", "leer_archivo", ruta="a.txt"), Fin("tool_calls")]
+    ]
+    p = ProveedorSimulado(pasos)
+    estado, _ = estado_para(tmp_path, p, tmp_path / "ses")
+    tarea = asyncio.ensure_future(estado.conversacion.turno(p, "m", "lee dos veces", None, estado.opciones()))
+    await colgada.wait()
+    assert estado.sesion is None  # el paso no ha terminado: aún no se ha escrito nada
+    tarea.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tarea
+    estado.persistir()  # lo que hace repl.turno tras un turno cancelado
+    ruta = estado.sesion.ruta
+    estado.cerrar_sesion()
+    crudo = [json.loads(linea) for linea in ruta.read_text(encoding="utf-8").splitlines()]
+    mensajes = [m for ev in crudo if ev["tipo"] == "mensajes" for m in ev["mensajes"]]
+    assert [(m["rol"], m["id_llamada"]) for m in mensajes] == [
+        ("user", None),
+        ("assistant", None),
+        ("tool", "c1"),
+        ("tool", "c2"),
+    ]
+    assert mensajes[2]["contenido"].startswith("a.txt") and mensajes[3]["contenido"] == "cancelado por el usuario"
+
+
+def test_continuar_relee_bajo_el_bloqueo(tmp_path: Path) -> None:
+    s = Sesion.crear(tmp_path, None, sin, tmp_path)
+    s.guardar_historial([Mensaje("user", "a"), Mensaje("assistant", "b")])
+    viejos = sesiones.leer(s.ruta)
+    s.guardar_historial(
+        [Mensaje("user", "a"), Mensaje("assistant", "b"), Mensaje("user", "c"), Mensaje("assistant", "d")]
+    )
+    s.cerrar()  # otro proceso escribió entre la lectura y el bloqueo
+    s2, datos = Sesion.continuar(viejos, sin)
+    assert [m.contenido for m in datos.historial] == ["a", "b", "c", "d"] and s2.persistidos == 4
+    s2.cerrar()
+
+
 async def test_turno_fallido_sin_pasos_no_crea_archivo(tmp_path: Path) -> None:
     from panzuda.mensajes import ErrorProveedor
 
@@ -353,7 +405,7 @@ async def test_comandos_sesion(tmp_path: Path) -> None:
     await comando(estado, f"/sesion borrar {primera}")
     assert not sesiones.ruta_de(primera, dir_ses).exists()
     await comando(estado, "/sesion reanudar ../../etc")
-    assert "inválido" in salida.getvalue() or "Error" in salida.getvalue()
+    assert "id de sesión inválido" in salida.getvalue()
     estado.cerrar_sesion()
 
 

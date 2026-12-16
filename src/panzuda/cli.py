@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 import sys
 from pathlib import Path
 
@@ -34,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     error = Console(stderr=True, emoji=False)
-    if args.timeout is not None and (args.tarea is None or args.timeout <= 0):
+    if args.timeout is not None and (args.tarea is None or not math.isfinite(args.timeout) or args.timeout <= 0):
         error.print("[bold red]--timeout:[/] solo con -p y mayor que 0.", highlight=False)
         return EXIT_CONFIG
     if args.sin_sesion and args.resume is not None:
@@ -46,6 +47,8 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             tarea = leer_tarea(args.tarea, sys.stdin)
+        except KeyboardInterrupt:
+            return 130
         except (ValueError, OSError, UnicodeDecodeError) as e:
             error.print(f"[bold red]-p:[/] {escape(str(e))}", highlight=False)
             return EXIT_CONFIG
@@ -98,9 +101,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if tarea is not None:
         from panzuda.no_interactivo import ejecutar_sincrono
+        from panzuda.repl import visible
 
-        for aviso in config.avisos:
-            error.print(f"[yellow]Aviso:[/] {escape(aviso)}", highlight=False)
+        for aviso in config.avisos:  # pueden traer texto del archivo de sesión (raiz): se hace visible
+            error.print(f"[yellow]Aviso:[/] {escape(visible(aviso))}", highlight=False)
         return ejecutar_sincrono(estado, tarea, args.timeout)
     try:
         return asyncio.run(bucle(estado))

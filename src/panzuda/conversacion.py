@@ -154,6 +154,8 @@ class Conversacion:
         self.al_paso: Callable[[], None] | None = None
         # Uso aún no guardado en la sesión; quien persiste lo toma y lo pone a None.
         self.uso_pendiente: Uso | None = None
+        # Motivo de la próxima cancelación si no la pidió el usuario (p. ej. --timeout en -p).
+        self.motivo_cancelacion: str | None = None
 
     async def turno(
         self,
@@ -179,7 +181,8 @@ class Conversacion:
         try:
             resultado = await self._bucle(proveedor, modelo, al_evento, opciones)
         except asyncio.CancelledError:
-            self._reparar(previo, "cancelado por el usuario")
+            self._reparar(previo, self.motivo_cancelacion or "cancelado por el usuario")
+            self.motivo_cancelacion = None
             raise
         except BaseException:
             self._reparar(previo, "no ejecutado: error interno del harness")

@@ -153,6 +153,9 @@ class Estado:
         try:
             if self.sesion is None:
                 if not conversacion.historial:
+                    # Turno fallido sin pasos: aún no hay archivo. El uso se descarta en vez de atribuirlo
+                    # después a otro modelo (no se ha creado la sesión que lo registraría).
+                    conversacion.uso_pendiente = None
                     return
                 modelo = self.etiqueta if self.perfil else None
                 self.sesion = Sesion.crear(self.confinamiento.raiz, modelo, self.redactor, self.dir_sesiones)
@@ -181,7 +184,9 @@ class Estado:
         """
         if self.sesion is not None and self.sesion.id == datos.id:
             raise ErrorSesion(f"la sesión {datos.id} ya es la sesión actual")
-        nueva = Sesion.continuar(datos, self.redactor) if self.guardar_sesion and not self.guardado_roto else None
+        nueva = None
+        if self.guardar_sesion and not self.guardado_roto:
+            nueva, datos = Sesion.continuar(datos, self.redactor)  # datos releídos bajo el bloqueo
         self.cerrar_sesion()
         self.sesion = nueva
         avisos = list(datos.avisos)
@@ -858,8 +863,8 @@ async def bucle(estado: Estado) -> int:
     # cerrar la sesión (el manejador de asyncio.run cancelaría el programa entero).
     signal.signal(signal.SIGINT, _ignorar_sigint)
     c.print(f"[bold]panzuda[/] · modelo: [bold]{escape(estado.etiqueta)}[/] · /ayuda para ver los comandos")
-    for aviso in estado.config.avisos:
-        c.print(f"[yellow]Aviso:[/] {escape(aviso)}")
+    for aviso in estado.config.avisos:  # pueden traer texto del archivo de sesión: se hace visible
+        c.print(f"[yellow]Aviso:[/] {escape(visible(aviso))}")
     try:
         return await _leer_ordenes(estado, sesion)
     finally:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sys
 from typing import Any, TextIO
 
@@ -57,17 +58,36 @@ async def ejecutar(estado: Estado, tarea: str, salida: TextIO, timeout: float | 
         return EXIT_CONFIG
     pintor = Pintor(c, estado.redactor, mostrar_texto=False)
     coro = estado.conversacion.turno(proveedor, estado.modelo, tarea, pintor, estado.opciones())
+    tarea_turno = asyncio.ensure_future(coro)
     try:
-        resultado = await asyncio.wait_for(coro, timeout) if timeout else await coro
+        if timeout:
+            await asyncio.wait({tarea_turno}, timeout=timeout)
+            if not tarea_turno.done():
+                estado.conversacion.motivo_cancelacion = (
+                    f"cancelado: se agotó el tiempo máximo (--timeout {timeout:g} s)"
+                )
+                tarea_turno.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await tarea_turno
+                raise TimeoutError
+        resultado = await tarea_turno
     except TimeoutError:
         pintor.cerrar()
         estado.persistir()  # el historial ya está reparado: "cancelado"
         mostrar_error(c, estado.redactor, f"Se agotó el tiempo máximo (--timeout {timeout:g} s).")
         return EXIT_TAREA
     except asyncio.CancelledError:
+        tarea_turno.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await tarea_turno  # el turno repara el historial antes de guardar
         pintor.cerrar()
         estado.persistir()
         raise
+    except Exception as e:  # noqa: BLE001 - fallo interno: historial ya reparado; sin traceback sin redactar
+        pintor.cerrar()
+        estado.persistir()
+        mostrar_error(c, estado.redactor, f"Fallo inesperado ({type(e).__name__}): {e}.")
+        return EXIT_TAREA
     pintor.cerrar()
     estado.ultimo_uso = resultado.uso
     estado.persistir()

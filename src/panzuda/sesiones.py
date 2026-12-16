@@ -193,6 +193,7 @@ class Bloqueo:
     def __init__(self, ruta_sesion: Path) -> None:
         self.ruta = ruta_sesion.with_suffix(".lock")
         self._fd: int | None = None
+        self._registrado = False
 
     @property
     def tomado(self) -> bool:
@@ -207,10 +208,13 @@ class Bloqueo:
                 os.close(fd)
                 raise ErrorSesion(f"la sesión {self.ruta.stem} está en uso por otro proceso")
             # Otro proceso pudo borrar el archivo entre el open y el bloqueo: entonces se reintenta.
-            try:
-                vigente = os.path.samestat(os.fstat(fd), os.stat(self.ruta))
-            except OSError:
-                vigente = False
+            # En Windows no hace falta: un archivo abierto sin FILE_SHARE_DELETE no se puede borrar.
+            vigente = True
+            if sys.platform != "win32":
+                try:
+                    vigente = os.path.samestat(os.fstat(fd), os.stat(self.ruta))
+                except OSError:
+                    vigente = False
             if not vigente:
                 os.close(fd)
                 continue
@@ -219,7 +223,9 @@ class Bloqueo:
                     os.ftruncate(fd, 0)
                     os.write(fd, str(os.getpid()).encode("ascii"))
             self._fd = fd
-            atexit.register(self.soltar)
+            if not self._registrado:
+                self._registrado = True
+                atexit.register(self.soltar)
             return
         raise ErrorSesion(f"no se pudo bloquear la sesión {self.ruta.stem}")
 
@@ -261,9 +267,12 @@ def _ahora() -> str:
 
 
 def _crear_directorio(directorio: Path) -> None:
+    padre_nuevo = not directorio.parent.exists()
     directorio.mkdir(parents=True, exist_ok=True)
     if sys.platform != "win32":
         os.chmod(directorio, 0o700)
+        if padre_nuevo:  # <datos>/panzuda también guarda registros (arranque-*.log)
+            os.chmod(directorio.parent, 0o700)
 
 
 class Sesion:
@@ -296,12 +305,21 @@ class Sesion:
         return sesion
 
     @classmethod
-    def continuar(cls, datos: DatosSesion, redactar: Callable[[str], str]) -> Sesion:
+    def continuar(cls, datos: DatosSesion, redactar: Callable[[str], str]) -> tuple[Sesion, DatosSesion]:
+        """Bloquea y **después** vuelve a leer: otro proceso pudo escribir entre la lectura y el bloqueo.
+
+        Devuelve la sesión y los datos leídos bajo el bloqueo, que son los que hay que usar.
+        """
         sesion = cls(datos.ruta, redactar)
         sesion.bloqueo.tomar()
+        try:
+            datos = leer(datos.ruta)
+        except BaseException:
+            sesion.bloqueo.soltar()
+            raise
         sesion.persistidos = len(datos.historial)
         sesion.uso = {k: list(v) for k, v in datos.uso.items()}
-        return sesion
+        return sesion, datos
 
     def cerrar(self) -> None:
         self.bloqueo.soltar()
@@ -331,7 +349,15 @@ class Sesion:
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
         fd = os.open(self.ruta, flags, 0o600)
         try:
-            os.write(fd, datos)
+            vista = memoryview(datos)
+            while vista:  # una escritura corta (disco casi lleno) no debe dejar la línea a medias sin avisar
+                escritos = os.write(fd, vista)
+                if escritos <= 0:
+                    raise OSError("escritura incompleta en el archivo de sesión")
+                vista = vista[escritos:]
+        except OSError:
+            self._revisar_final = True  # si quedó una línea rota, la siguiente empieza con \n
+            raise
         finally:
             os.close(fd)
 
