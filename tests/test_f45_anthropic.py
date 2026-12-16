@@ -401,3 +401,62 @@ def test_config_valida_campos_de_anthropic(tmp_path: Path) -> None:
         ruta.write_text(base + malo, encoding="utf-8")
         with pytest.raises(ErrorConfig):
             cargar(ruta)
+
+
+# --- Hallazgos de la revisión Goldfish de la diff (F4.5 rev. 2) -------------------------
+
+
+async def test_bloque_fallback_se_reenvia_con_from_y_solo_desde_el_ultimo_salto(servidor, monkeypatch) -> None:
+    salto = {
+        "type": "fallback",
+        "from": {"model": "claude-opus-5-5"},
+        "to": {"model": "claude-opus-4-8"},
+        "trigger": {"type": "refusal", "category": "cyber"},
+    }
+    servidor.stream(
+        sse(
+            inicio(),
+            *bloque(0, {"type": "tool_use", "id": "toolu_antes", "name": "listar", "input": {}}),
+            *bloque(1, salto),
+            *bloque(2, {"type": "text", "text": ""}, {"type": "text_delta", "text": "sigo"}),
+            *bloque(3, {"type": "tool_use", "id": "toolu_despues", "name": "listar", "input": {}}),
+            *fin("tool_use"),
+        )
+    )
+    p = proveedor_para(servidor, monkeypatch)
+    eventos = await recoger(p, [Mensaje("user", "x")])
+    assert [e.id for e in eventos if isinstance(e, LlamadaHerramienta)] == ["toolu_despues"]
+    bloques = next(e for e in eventos if isinstance(e, BloquesProveedor)).bloques
+    assert [b["type"] for b in bloques] == ["fallback", "text", "tool_use"]
+    assert bloques[0]["from"] == {"model": "claude-opus-5-5"} and "from_" not in bloques[0]
+
+
+async def test_400_por_saldo_insuficiente_es_sin_saldo(servidor, monkeypatch) -> None:
+    servidor.error(400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API.")
+    eventos = await recoger(proveedor_para(servidor, monkeypatch), [Mensaje("user", "x")])
+    assert eventos[-1].tipo == "sin_saldo"
+
+
+async def test_sin_ninguna_credencial_es_autenticacion(servidor, monkeypatch, tmp_path) -> None:
+    for nombre in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR"):
+        monkeypatch.delenv(nombre, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    perfil = Perfil("claude", "anthropic", base_url=servidor.url, reintentos=0)
+    p = crear_proveedor(perfil, Config(ruta=Path("c.toml"), perfiles={"claude": perfil}), Redactor())
+    eventos = await recoger(p, [Mensaje("user", "x")])
+    assert eventos[-1].tipo == "autenticacion" and servidor.peticiones == []
+
+
+async def test_clave_del_entorno_del_sdk_se_redacta(servidor, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", CLAVE)
+    servidor.error(400, "invalid_request_error", f"mala {CLAVE}")
+    perfil = Perfil("claude", "anthropic", base_url=servidor.url, reintentos=0)
+    p = crear_proveedor(perfil, Config(ruta=Path("c.toml"), perfiles={"claude": perfil}), Redactor())
+    eventos = await recoger(p, [Mensaje("user", "x")])
+    assert eventos[-1].tipo == "respuesta_invalida" and CLAVE not in eventos[-1].mensaje
+
+
+def test_ids_saneados_distintos_no_chocan() -> None:
+    assert id_seguro("call:1") != id_seguro("call_1")
+    assert id_seguro("toolu_ABC-1") == "toolu_ABC-1"

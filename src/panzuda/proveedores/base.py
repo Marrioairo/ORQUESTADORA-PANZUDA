@@ -118,7 +118,7 @@ class ProveedorHTTP:
         if estado == 404:
             que = f"el modelo '{modelo}'" if modelo else "el recurso"
             return ErrorProveedor("modelo_no_existe", f"'{self.nombre}' no encuentra {que} (404): {detalle}")
-        if estado == 402 or (estado == 429 and _es_cuota(cuerpo)):
+        if estado == 402 or (estado in (400, 429) and _es_cuota(cuerpo)):
             return ErrorProveedor("sin_saldo", f"'{self.nombre}' no tiene saldo o agotó su cuota ({estado}): {detalle}")
         if estado == 429:
             return ErrorProveedor("limite", f"'{self.nombre}' aplicó límite de peticiones (429): {detalle}")
@@ -143,7 +143,7 @@ class ProveedorHTTP:
 
 
 def _es_cuota(cuerpo: str) -> bool:
-    """Un 429 por cuota o facturación agotada (no por ritmo de peticiones) se trata como sin_saldo."""
+    """Un 400/429 por cuota o saldo agotado (no por ritmo de peticiones) se trata como sin_saldo."""
     bajo = cuerpo.lower()
     return any(f in bajo for f in _FRASES_CUOTA)
 

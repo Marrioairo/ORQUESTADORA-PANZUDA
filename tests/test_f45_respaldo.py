@@ -166,6 +166,26 @@ async def test_estado_cambia_de_modelo_avisa_y_registra_en_la_sesion(tmp_path: P
     assert datos.uso.get("b:m", [0, 0])[0] >= 7
 
 
+async def test_uso_de_cada_modelo_se_atribuye_al_que_lo_produjo(tmp_path: Path) -> None:
+    (tmp_path / "a.txt").write_text("hola", encoding="utf-8")
+    llamada = LlamadaHerramienta("c1", "leer_archivo", json.dumps({"ruta": "a.txt"}))
+    a = ProveedorSimulado([[llamada, Uso(100, 10), Fin("tool_calls")], [SIN_SALDO]])
+    b = ProveedorSimulado([[TextoDelta("leído"), Uso(7, 1), Fin("stop")]])
+    estado, _ = estado_con_respaldo(tmp_path, {"a": a, "b": b}, guardar=True)
+    estado.conversacion.al_paso = None  # sin guardado intermedio: todo el uso llega al final del turno
+    await turno(estado, "lee a.txt")
+    ruta = estado.sesion.ruta
+    estado.cerrar_sesion()
+    uso = sesiones.leer(ruta).uso
+    assert uso.get("a:m") == [100, 10] and uso.get("b:m") == [7, 1]
+
+
+async def test_error_que_no_salta_no_fija_el_eslabon() -> None:
+    p = cadena(ProveedorSimulado([[SIN_SALDO]]), ProveedorSimulado([[ErrorProveedor("respuesta_invalida", "x")]]))
+    eventos = [e async for e in p.chat([Mensaje("user", "x")], [], "m")]  # se lee hasta el final
+    assert eventos[-1].tipo == "respuesta_invalida" and p.etiqueta_activa == "p0:m0"
+
+
 async def test_sin_respaldo_el_comportamiento_es_el_de_f4(tmp_path: Path) -> None:
     a = ProveedorSimulado([[SIN_SALDO]])
     estado, salida = estado_con_respaldo(tmp_path, {"a": a, "b": ProveedorSimulado([])})

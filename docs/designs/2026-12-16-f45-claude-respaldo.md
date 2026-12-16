@@ -1,7 +1,7 @@
 # Spec F4.5: proveedor Claude (API de Anthropic) y respaldo automático entre proveedores
 
 - **Fecha:** 2026-12-16
-- **Estado:** revisión 1, pendiente de la revisión Goldfish.
+- **Estado:** revisión 3, con los hallazgos de la revisión Goldfish de la diff incorporados (§7).
 - **Base:** F4 (`claude/f4-sesiones-contexto`, PR #4). Misión: RF-02 (varios proveedores) y la petición del usuario del 2026-12-16: "si se acaban los tokens de una cuenta, que tome créditos de otro proveedor para no quedarse colgado o a medio trabajo".
 - **Rama:** `claude/f45-claude-respaldo`, sobre F4.
 - **Método (pedido por el usuario):**
@@ -180,3 +180,16 @@ respaldo = ["claude:claude-opus-5-5", "deepseek:deepseek-chat", "kaggle:qwen2.5-
 - **Cabecera de la clave:** el SDK `anthropic` 2.22 envía la clave como `Authorization: Bearer`, no como `x-api-key`. La prueba acepta cualquiera de las dos; lo que se exige es que la clave llegue solo en una cabecera de autenticación y nunca aparezca en los mensajes de error.
 - **Dependencia:** `anthropic>=2.22,<3` (probado con 2.22.0 en Python 3.11 y 3.13). El SDK usa su propio cliente HTTP, así que el adaptador no admite el `transporte` de pruebas de httpx; sus pruebas usan un servidor local en 127.0.0.1.
 - **Sin verificar:** llamadas reales a la API de Anthropic (no hay credenciales en el entorno de desarrollo), el formato exacto de `stop_details` en un rechazo real y el comportamiento de `drop_block` con historiales compactados.
+
+## 7. Revisión Goldfish de la diff: hallazgos y resolución
+| # | Severidad | Hallazgo | Resolución |
+|---|---|---|---|
+| 1 | Major | Los bloques `fallback` se guardaban con `from_` (nombre Python) y el paso siguiente daba 400. | `to_dict()` (nombres de la API). Se reenvía desde el último bloque `fallback`, incluido, y solo se ejecutan las herramientas pedidas después. Prueba nueva. **Supuesto sin verificar:** la guía oficial ("continuing the conversation") no estaba disponible sin red; se eligió la opción conservadora. |
+| 2 | Major | Tras un salto, el uso de los pasos de A se apuntaba a B. | `Estado._cambiar_por_respaldo` guarda lo pendiente (con la etiqueta de A) antes de cambiar de modelo. Prueba nueva con salto entre pasos. |
+| 3 | Major (probable) | Anthropic puede responder sin crédito con 400 `invalid_request_error` ("credit balance is too low"). | 400 o 429 con texto de cuota o saldo → `sin_saldo`. Prueba nueva. |
+| 4 | Minor | Sin ninguna credencial, el SDK lanza `TypeError` y salía como `respuesta_invalida`. | → `autenticacion` (salta) con un mensaje que explica cómo dar la credencial; otros `AnthropicError` → `configuracion`. Prueba nueva. |
+| 5 | Minor | Sin `clave_env` no se redactaban `ANTHROPIC_API_KEY` ni `ANTHROPIC_AUTH_TOKEN`. | Se registran en el redactor. Prueba nueva. |
+| 6 | Minor | La redacción de `extra` puede alterar un bloque firmado; sin `block_binding` (modelos no vinculados), reanudar podría dar 400. | Se documenta: solo afecta a sesiones donde el razonamiento contenía un secreto. Si pasa, el error es `respuesta_invalida` y `/compactar` o una sesión nueva lo resuelve. Sin verificar contra la API. |
+| 7 | Minor | Tras un salto, el modelo original sale de la cadena si no está en `respaldo`. | Se documenta (README): para poder volver, inclúyelo también en `respaldo`. |
+| 8 | Nit | Tras un error que no salta se podía fijar el eslabón que falló. | `return` explícito. Prueba nueva. |
+| 9 | Nit | `id_seguro` podía dar el mismo id a dos ids distintos. | Si hay que sanear, se añade un resumen SHA-256 de 8 caracteres. Prueba nueva. |

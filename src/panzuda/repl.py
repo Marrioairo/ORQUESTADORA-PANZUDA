@@ -250,8 +250,16 @@ class Estado:
                 herramientas = self.config.perfiles[perfil].herramientas
                 eslabones.append(Eslabon(etiqueta, self.proveedor(perfil), modelo, herramientas))
         cadena = ProveedorConRespaldo(eslabones)
-        cadena.al_cambiar = self.elegir_modelo  # el cambio se queda y se registra en la sesión
+        cadena.al_cambiar = self._cambiar_por_respaldo
         return cadena
+
+    def _cambiar_por_respaldo(self, etiqueta: str) -> None:
+        """El cambio se queda y se registra en la sesión (F4.5 §3.2).
+
+        Antes se guarda lo pendiente: el uso de los pasos ya hechos es del modelo saliente.
+        """
+        self.persistir()
+        self.elegir_modelo(etiqueta)
 
     def contexto(self) -> Contexto:
         return Contexto(

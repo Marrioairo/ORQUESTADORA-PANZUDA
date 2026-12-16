@@ -57,6 +57,7 @@ Reglas de seguridad:
 ### Claude y respaldo
 - El perfil `tipo = "anthropic"` necesita créditos de **Claude Console**; la suscripción de claude.ai no sirve para la API. Para la credencial, usa `ant auth login` (y quita `clave_env`) o define `ANTHROPIC_API_KEY`.
 - `respaldo = ["claude:claude-opus-5-5", ...]` en el nivel superior: si el modelo activo se queda sin saldo, rechaza la clave, aplica un límite o se cae, panzuda repite el paso con el siguiente de la lista, te avisa y se queda con él.
+- La cadena es el modelo activo seguido de `respaldo`. Si quieres poder volver a tu modelo principal después de un salto, inclúyelo también en `respaldo`.
 
 ## Uso
 ```

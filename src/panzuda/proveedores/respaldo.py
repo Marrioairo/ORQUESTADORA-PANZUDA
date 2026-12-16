@@ -77,7 +77,7 @@ class ProveedorConRespaldo:
                         self._fijar(indice)  # antes de entregarlo: quien consume puede parar en el Fin
                     yield evento
                     if isinstance(evento, ErrorProveedor):
-                        break  # error de la petición, no del proveedor: termina aquí
+                        return  # error de la petición, no del proveedor: termina aquí sin fijar
             if error is None:
                 self._fijar(indice)
                 return

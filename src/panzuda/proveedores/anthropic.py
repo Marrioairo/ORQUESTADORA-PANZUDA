@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 from collections.abc import AsyncIterator
 from typing import Any
@@ -56,8 +58,14 @@ _TIPOS_API = {
 
 
 def id_seguro(id_: str) -> str:
-    """Los ids de ``tool_use`` solo admiten ``[A-Za-z0-9_-]``; los de otros proveedores se sanean."""
-    return re.sub(r"[^A-Za-z0-9_-]", "_", id_) or "id"
+    """Los ids de ``tool_use`` solo admiten ``[A-Za-z0-9_-]``; los de otros proveedores se sanean.
+
+    Si hay que cambiar algo, se añade un resumen del original para que dos ids distintos no coincidan.
+    """
+    limpio = re.sub(r"[^A-Za-z0-9_-]", "_", id_)
+    if limpio == id_ and id_:
+        return id_
+    return f"{limpio}_{hashlib.sha256(id_.encode()).hexdigest()[:8]}"
 
 
 def herramientas_a_anthropic(esquemas: list[EsquemaHerramienta]) -> list[dict[str, Any]]:
@@ -124,6 +132,9 @@ class ProveedorAnthropic(ProveedorHTTP):
         # se exige HTTPS (o loopback) siempre, haya o no clave declarada.
         comprobar_envio_clave(self.perfil, url, True)
         self._redactor.registrar(clave)
+        if clave is None:  # el SDK leerá estas variables: también se redactan
+            for nombre in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+                self._redactor.registrar(os.environ.get(nombre) or None)
         timeout = anthropic.Timeout(connect=10.0, read=self.perfil.timeout_lectura_s, write=30.0, pool=10.0)
         return anthropic.AsyncAnthropic(
             api_key=clave, base_url=url, max_retries=self.perfil.reintentos, timeout=timeout
@@ -195,9 +206,10 @@ class ProveedorAnthropic(ProveedorHTTP):
             return [
                 ErrorProveedor("respuesta_invalida", f"'{self.nombre}' rechazó la petición (categoría: {categoria}).")
             ]
+        contenido = _desde_el_ultimo_salto(final.content)
         llamadas = [
             LlamadaHerramienta(b.id, b.name, json.dumps(b.input, ensure_ascii=False))
-            for b in final.content
+            for b in contenido
             if b.type == "tool_use"
         ]
         if motivo == "max_tokens" and llamadas:
@@ -210,7 +222,8 @@ class ProveedorAnthropic(ProveedorHTTP):
             ]
         u = final.usage
         entrada = u.input_tokens + (u.cache_creation_input_tokens or 0) + (u.cache_read_input_tokens or 0)
-        bloques = [b.model_dump(mode="json", exclude_none=True) for b in final.content]
+        # to_dict usa los nombres de la API (p. ej. "from" y no "from_" en los bloques fallback).
+        bloques = [b.to_dict(mode="json", exclude_none=True) for b in contenido]
         return [*llamadas, Uso(entrada, u.output_tokens), BloquesProveedor("anthropic", bloques), Fin(motivo)]
 
     def _error(self, e: Exception, modelo: str | None = None) -> ErrorProveedor:
@@ -227,7 +240,25 @@ class ProveedorAnthropic(ProveedorHTTP):
             return ErrorProveedor(
                 "sin_conexion", f"No se pudo conectar con '{self.nombre}' ({type(e).__name__}). ¿Hay red?"
             )
+        if isinstance(e, TypeError) and "authentication" in str(e).lower():
+            return ErrorProveedor(
+                "autenticacion",
+                f"'{self.nombre}' no tiene credencial: define clave_env en el perfil, "
+                "exporta ANTHROPIC_API_KEY o ejecuta `ant auth login`.",
+            )
+        if isinstance(e, anthropic.AnthropicError):
+            return ErrorProveedor("configuracion", f"'{self.nombre}': {self._redactor(str(e))[:500]}")
         return self.error_de_excepcion(e)
+
+
+def _desde_el_ultimo_salto(contenido: list[Any]) -> list[Any]:
+    """Con respaldo del servidor, lo anterior al último bloque ``fallback`` es del modelo que rechazó.
+
+    Se conserva desde ese bloque (incluido, en su posición): así no se ejecutan herramientas
+    pedidas por el modelo que rechazó ni se reenvían bloques que la API pide omitir.
+    """
+    saltos = [i for i, b in enumerate(contenido) if b.type == "fallback"]
+    return list(contenido[saltos[-1] :]) if saltos else list(contenido)
 
 
 def _delta(evento: Any) -> Evento | None:
