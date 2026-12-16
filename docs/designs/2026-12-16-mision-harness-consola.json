@@ -3,7 +3,7 @@
     "id": "MISION-HARNESS-CONSOLA-001",
     "titulo": "Harness de agentes independiente para consola, con modelos propios",
     "fecha": "2026-12-16",
-    "estado": "F0 - D1, D2, D3 y D6 resueltas; D4 y D5 con propuesta pendiente de confirmar; D7 y D8 abiertas",
+    "estado": "F0 - D1-D8 resueltas; siguiente paso: spec de F0 y revisión Goldfish",
     "protocolo": "Protocolo de Factoría Spec-First y Modelo Elephant-Goldfish (EGM)",
     "repositorio": "https://github.com/Marrioairo/ORQUESTADORA-PANZUDA",
     "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión."
@@ -268,7 +268,7 @@
       "id": "D4",
       "pregunta": "Construir el bucle desde cero o apoyarse en una librería de agentes",
       "recomendacion": "Desde cero con dependencias mínimas: el bucle es pequeño y así controlas permisos y seguridad.",
-      "propuesta": "Desde cero con dependencias mínimas; toda llamada a modelos pasa por la interfaz Provider, de modo que la decisión queda aislada. LiteLLM, si se adopta, sería solo un adaptador más detrás de Provider. Pendiente de confirmación del usuario."
+      "resuelta": "Desde cero con dependencias mínimas; todas las llamadas a modelos pasan por la interfaz Provider; LiteLLM solo como adaptador opcional detrás de Provider. (confirmada por el usuario con 'avanza', 2026-12-16)."
     },
     {
       "id": "D5",
@@ -278,7 +278,7 @@
         "Otro"
       ],
       "recomendacion": "Python 3.11+.",
-      "propuesta": "Python 3.11+ (el equipo tiene 3.11 a 3.14). Pendiente de confirmación del usuario."
+      "resuelta": "Python 3.11+. (confirmada por el usuario con 'avanza', 2026-12-16)."
     },
     {
       "id": "D6",
@@ -300,7 +300,8 @@
         "Exigir HTTPS (proxy inverso con TLS) para la LAN",
         "Excepción explícita por perfil, con aviso en cada arranque"
       ],
-      "recomendacion": "Permitir la LAN solo sin clave; si necesita clave, exigir HTTPS."
+      "recomendacion": "Permitir la LAN solo sin clave; si necesita clave, exigir HTTPS.",
+      "resuelta": "La LAN se permite solo sin clave; si un perfil de LAN necesita clave, se exige HTTPS. (confirmada por el usuario con 'avanza', 2026-12-16)."
     },
     {
       "id": "D8",
@@ -310,7 +311,8 @@
         "Leerla de una variable de entorno o archivo de usuario",
         "El notebook la publica en un sitio que el harness consulta"
       ],
-      "recomendacion": "Comando /proveedor url y variable de entorno como alternativa; sin servicios intermedios."
+      "recomendacion": "Comando /proveedor url y variable de entorno como alternativa; sin servicios intermedios.",
+      "resuelta": "Comando /proveedor url <perfil> <url> en el REPL y variable de entorno como alternativa; sin servicios intermedios. (confirmada por el usuario con 'avanza', 2026-12-16)."
     }
   ],
   "primer_paso": "Responder D2-D6. Con esas respuestas se escribe la spec de F0 en docs/designs/, la revisa un Goldfish y empieza F1.",
@@ -321,6 +323,7 @@
     "locales": [
       "Ollama 0.40.22 instalado pero SIN modelos (ollama list vacío).",
       "GGUF sin importar: cyber-edge-7b-q4_k_s (cyber-rabbit, qwen2 7.6B, Q4_K_S, 32k de contexto, 4,15 GB) en C:\\KRISHNA BASTET LLM\\models.",
+      "Según el usuario, cyber-rabbit también está publicado en el registro de Ollama: se podrá obtener con ollama pull cuando haya RAM suficiente.",
       "Hugging Face: EleutherAI/gpt-neo-125M (no apto para agente).",
       "Conclusión: hoy no hay inferencia local práctica de 7B por RAM libre y falta de GPU; un modelo de 1 bit como Bonsai sí cabe (ver futuro)."
     ],
