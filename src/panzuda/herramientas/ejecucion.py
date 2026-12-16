@@ -18,7 +18,22 @@ from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
 ES_WINDOWS = sys.platform == "win32"
 TIMEOUT_DEFECTO = 120
 TIMEOUT_MAX = 600
-ENTORNO_EXCLUIR_DEFECTO = ("*_KEY", "*_TOKEN", "*SECRET*", "*_PASSWORD", "*_PAT", "*_CREDENTIALS")
+# Lista de la spec (§5) ampliada tras la revisión Goldfish: PGPASSWORD, MYKEY_ID, DATABASE_URL…
+ENTORNO_EXCLUIR_DEFECTO = (
+    "*_KEY",
+    "*_KEY_*",
+    "*KEY",
+    "*APIKEY*",
+    "*API_KEY*",
+    "*TOKEN*",
+    "*SECRET*",
+    "*PASSWORD*",
+    "*PASSWD*",
+    "*_PAT",
+    "*CREDENTIAL*",
+    "DATABASE_URL",
+    "*_DSN",
+)
 # Se conserva el principio y, sobre todo, el final (donde pytest y los compiladores resumen).
 CABEZA = 4_000
 COLA = 14_000
@@ -39,7 +54,9 @@ def entorno_filtrado(
 def argumentos_shell(comando: str, windows: bool = ES_WINDOWS) -> list[str]:
     if windows:
         prefijo = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $OutputEncoding=[Text.Encoding]::UTF8; "
-        return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", prefijo + comando]
+        # Con -Command el código de salida es solo 0/1 según $?; se propaga el del último programa.
+        sufijo = "\n$__pz = $?; if (-not $__pz) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"
+        return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", prefijo + comando + sufijo]
     return [shutil.which("bash") or "/bin/bash", "-c", comando]
 
 

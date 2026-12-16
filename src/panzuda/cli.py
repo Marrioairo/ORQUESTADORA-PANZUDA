@@ -34,11 +34,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_CONFIG
 
     if args.permisos:
-        config.permisos = args.permisos
-        if args.permisos == "automatico":
-            from panzuda.repl import AVISO_AUTOMATICO
-
-            config.avisos.append(AVISO_AUTOMATICO)
+        config.permisos = args.permisos  # el aviso de automatico lo añade Estado
 
     from panzuda.repl import Estado, bucle
 

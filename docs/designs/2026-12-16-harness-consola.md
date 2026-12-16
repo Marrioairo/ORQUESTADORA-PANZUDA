@@ -279,13 +279,17 @@ Estas precisiones no amplían ningún permiso; donde la spec dejaba margen, elig
   1. Confinamiento: una escritura fuera del directorio se deniega en la política, sin preguntar.
   2. `denegar`: reglas del usuario, reglas del proyecto y lista por defecto.
   3. `solo_lectura`, que es absoluto: deniega la escritura y la ejecución aunque haya una regla `permitir`.
-  4. Archivos sensibles: su lectura siempre pregunta, y su escritura nunca se autopermite.
+  4. Archivos sensibles: su lectura y su escritura siempre preguntan, en todos los modos (también en `automatico`). Ni `permitir` ni `t` los autorizan.
   5. `-EncodedCommand`, que siempre pregunta.
   6. `permitir`.
   7. Permisos de sesión (`t`).
   8. Tabla de modos.
 - **Comparación de `denegar` con comandos:** sin distinguir mayúsculas y con los espacios normalizados, porque PowerShell no distingue mayúsculas. `permitir` sí las distingue, con `fnmatchcase` exacto.
 - **`permitir` con rutas:** todas las rutas de la llamada deben coincidir. A `denegar` le basta con que coincida una.
+- **`denegar` con rutas:** sin distinguir mayúsculas **también en Linux**. Así `.GIT/hooks` se deniega en sistemas de archivos que no distinguen mayúsculas, como WSL sobre `/mnt/c`, exFAT o ext4 con casefold. `permitir` sigue la regla de la plataforma.
+- **Sujetos válidos:** una regla cuyo sujeto no es una herramienta conocida ni una categoría es un error de configuración. En el proyecto, invalida el archivo y se avisa.
+- **Lista blanca:** se aplica con `fullmatch`, así que un `\n` final también obliga a preguntar.
+- **`-e`:** como es prefijo de `-EncodedCommand`, cualquier comando con `-e` (`pip install -e .`, `grep -e`, `sed -e`) siempre pregunta y no admite `t`. Es la opción restrictiva elegida a propósito.
 - **Escritura denegada por defecto:** `**/.env*`, `**/.git/**` (incluye repositorios anidados) y `**/.panzuda/**`, para que el agente no pueda quitar las restricciones del proyecto.
 - **Comandos denegados por defecto:** expresiones regulares en `permisos.COMANDOS_DENEGADOS`.
   - `rm` recursivo sobre `/`, `/*`, `~`, `$HOME`, `/home…` o `/root`.
@@ -298,18 +302,24 @@ Estas precisiones no amplían ningún permiso; donde la spec dejaba margen, elig
   - Solo se lee `denegar`. Si aparece `permitir`, se ignora con un aviso.
   - Un archivo inválido se ignora con un aviso visible al arrancar.
 - **`entorno_excluir` (config de usuario):** se **suma** a la lista por defecto, nunca la sustituye.
+- **Lista por defecto ampliada** tras la revisión Goldfish, porque la de §5 dejaba pasar `PGPASSWORD`, `MYKEY` o `DATABASE_URL`: `*_KEY`, `*_KEY_*`, `*KEY`, `*APIKEY*`, `*API_KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*PASSWD*`, `*_PAT`, `*CREDENTIAL*`, `DATABASE_URL` y `*_DSN`.
+- **Caracteres de control:** todo texto ajeno que se pinta en la consola se muestra con los caracteres de control en forma visible (`\x1b`, `\u202e`…). Esto incluye la confirmación (argumentos, motivo, diff, comando), el stream, los resultados y los errores. Los caracteres afectados son C0 salvo `\n` y `\t`, DEL, C1 y los de control bidireccional. Así, una secuencia ANSI no puede ocultar parte de un comando que se va a confirmar.
 - **En `solo_lectura`** el modelo ni siquiera recibe los esquemas de `editar`, `escribir_archivo` y `ejecutar_comando`.
 - **`ejecutar_comando`:**
   - Devuelve el código de salida, los primeros 4 000 bytes y los últimos 14 000, donde pytest resume.
   - Tras salir el shell, espera 2 s a que se cierre la salida y después mata el grupo, para cubrir procesos en segundo plano.
   - En Linux siempre se mata el grupo al terminar.
+  - **Límite en Windows:** si el shell termina normalmente, los procesos que dejó en segundo plano no se matan, porque `taskkill /T` necesita el PID vivo. Con timeout o cancelación sí se mata el árbol. Queda pendiente usar un Job Object con `KILL_ON_JOB_CLOSE`.
+  - En PowerShell se propaga `$LASTEXITCODE` cuando el último comando falla, porque `-Command` solo devuelve 0 o 1.
+- **Archivos nuevos:** se crean con `0666 & ~umask`, no con los 0600 del temporal. Un U+FEFF inicial en `contenido`, `antiguo` o `nuevo` se interpreta como BOM y no se duplica.
 - **Escritura atómica:** archivo temporal en el mismo directorio y `os.replace`. Se conservan los permisos, el BOM UTF-8 y los saltos `\r\n`.
 - **`/proveedor arrancar <perfil>`:**
   - Ejecuta `arranque` sin shell (`Popen` con lista), con `stdin` cerrado.
   - La salida va a `arranque-<perfil>.log` en el directorio de datos.
   - Al salir de panzuda se detiene el árbol de procesos.
   - Solo se ejecuta por este comando explícito del usuario.
-- **`--permisos automatico`** en la línea de órdenes cuenta como la confirmación explícita, y muestra el mismo aviso que `/permisos automatico`.
+- **`--permisos automatico`** en la línea de órdenes cuenta como la confirmación explícita, y muestra el mismo aviso que `/permisos automatico`. El aviso también aparece si el modo `automatico` viene de `config.toml`.
+- **`/proveedor arrancar`:** si el servidor no termina con SIGTERM en 5 s, se mata el grupo entero con SIGKILL.
 
 ### 6.3 Confirmación
 - La pregunta muestra la herramienta, los argumentos, y el diff o el comando.

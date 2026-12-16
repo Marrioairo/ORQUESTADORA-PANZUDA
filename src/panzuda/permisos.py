@@ -18,7 +18,7 @@ CATEGORIAS = ("lectura", "escritura", "ejecucion")
 _REGLA = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\((.*)\)\s*$", re.DOTALL)
 
 # Lista blanca de caracteres para que una regla `permitir` de comando se aplique (spec §6.2).
-_LISTA_BLANCA = re.compile(r"^[A-Za-z0-9 _./:=@+,'-]*$")
+_LISTA_BLANCA = re.compile(r"[A-Za-z0-9 _./:=@+,'-]*")  # se usa con fullmatch (sin \n final)
 
 # Escrituras denegadas siempre (spec §6.2). `.git` ejecuta código (hooks, core.fsmonitor);
 # `.panzuda` guarda las restricciones del proyecto y el agente no debe poder quitarlas.
@@ -99,10 +99,19 @@ class Regla:
         return self.sujeto in (herramienta.nombre, herramienta.categoria)
 
 
+def sujetos_validos() -> frozenset[str]:
+    from panzuda.herramientas import registro_completo
+
+    return frozenset(CATEGORIAS) | {h.nombre for h in registro_completo().todas()}
+
+
 def parsear_regla(texto: str) -> Regla:
     m = _REGLA.match(texto)
     if not m or not m.group(2).strip():
         raise ErrorReglas(f"regla inválida {texto!r}: usa herramienta(patrón) o categoría(patrón)")
+    if m.group(1) not in sujetos_validos():
+        validos = ", ".join(sorted(sujetos_validos()))
+        raise ErrorReglas(f"regla {texto!r}: '{m.group(1)}' no es una herramienta ni una categoría ({validos})")
     return Regla(m.group(1), m.group(2).strip(), texto.strip())
 
 
@@ -140,7 +149,7 @@ def cargar_reglas_proyecto(raiz: Path) -> tuple[list[Regla], list[str]]:
 
 def es_comando_simple(comando: str) -> bool:
     """El comando cumple la lista blanca de caracteres y sus comillas simples están balanceadas."""
-    return bool(_LISTA_BLANCA.match(comando)) and comando.count("'") % 2 == 0
+    return bool(_LISTA_BLANCA.fullmatch(comando)) and comando.count("'") % 2 == 0
 
 
 def usa_comando_codificado(comando: str) -> bool:
@@ -212,14 +221,14 @@ class Politica:
 
         if comando is not None and usa_comando_codificado(comando):
             return Decision.PREGUNTAR, "el comando usa un argumento tipo -EncodedCommand, que siempre se pregunta"
-        if not sensibles and self._permitido(herramienta, rutas, comando):
+        if sensibles:
+            # Escribir un archivo de secretos nunca se autopermite: ni reglas, ni 't', ni automatico.
+            return Decision.PREGUNTAR, f"'{sensibles[0]}' es un archivo sensible"
+        if self._permitido(herramienta, rutas, comando):
             return Decision.PERMITIR, ""
-        if not sensibles and self.objetivo_sesion(herramienta, args) in self._sesion:
+        if self.objetivo_sesion(herramienta, args) in self._sesion:
             return Decision.PERMITIR, ""
-        decision = _TABLA[self.modo][categoria]
-        if decision is Decision.PREGUNTAR and sensibles:
-            return decision, f"'{sensibles[0]}' es un archivo sensible"
-        return decision, ""
+        return _TABLA[self.modo][categoria], ""
 
     def objetivo_sesion(self, herramienta: Herramienta, args: dict[str, Any]) -> tuple[str, str] | None:
         """Clave exacta para la opción 't' (este comando o esta ruta), o None si no se admite."""
@@ -277,8 +286,11 @@ class Politica:
             if minusculas:
                 return fnmatchcase(" ".join(comando.lower().split()), regla.patron.lower())
             return fnmatchcase(comando, regla.patron)
-        cumple = any if minusculas else all
-        return bool(rutas) and cumple(coincide_ruta(regla.patron, r, self._windows) for r in rutas)
+        if minusculas:
+            # denegar: sin distinguir mayúsculas también fuera de Windows (WSL en /mnt/c, exFAT,
+            # ext4 con casefold…): .GIT/hooks también es .git/hooks allí. Más restrictivo.
+            return any(coincide_ruta(regla.patron, r, windows=True) for r in rutas)
+        return bool(rutas) and all(coincide_ruta(regla.patron, r, self._windows) for r in rutas)
 
     def _denegado(self, herramienta: Herramienta, rutas: list[str], comando: str | None) -> str:
         for regla in [*self.reglas.denegar, *self._por_defecto]:

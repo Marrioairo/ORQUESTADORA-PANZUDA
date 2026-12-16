@@ -144,7 +144,9 @@ def test_entorno_filtrado() -> None:
 def test_argumentos_shell() -> None:
     win = argumentos_shell("dir", windows=True)
     assert win[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
-    assert "[Console]::OutputEncoding=[Text.Encoding]::UTF8" in win[4] and win[4].endswith("dir")
+    assert "[Console]::OutputEncoding=[Text.Encoding]::UTF8" in win[4] and "; dir\n" in win[4]
+    # Goldfish F3 n.º 11: se propaga $LASTEXITCODE en vez del 0/1 de -Command.
+    assert win[4].endswith("{ exit $LASTEXITCODE } else { exit 1 } }")
     assert argumentos_shell("ls", windows=False)[1:] == ["-c", "ls"]
 
 
@@ -242,3 +244,32 @@ def test_os_environ_no_se_modifica() -> None:
     antes = dict(os.environ)
     entorno_filtrado(os.environ, {"PATH"}, ("*",))
     assert dict(os.environ) == antes
+
+
+# --- Correcciones de la revisión Goldfish de F3 ---------------------------------------
+
+
+def test_entorno_por_defecto_excluye_secretos_habituales() -> None:
+    from panzuda.herramientas.ejecucion import ENTORNO_EXCLUIR_DEFECTO
+
+    base = {k: "x" for k in ("PGPASSWORD", "MYKEY", "DATABASE_URL", "PASSWD", "GH_TOKEN", "AWS_KEY_ID", "PATH")}
+    assert set(entorno_filtrado(base, set(), ENTORNO_EXCLUIR_DEFECTO)) == {"PATH"}
+
+
+@POSIX
+async def test_archivo_nuevo_con_permisos_normales(tmp_path: Path) -> None:
+    from panzuda.herramientas.escritura import _UMASK
+
+    await ESCRIBIR_ARCHIVO.ejecutar({"ruta": "nuevo.sh", "contenido": "x\n"}, ctx(tmp_path))
+    assert (tmp_path / "nuevo.sh").stat().st_mode & 0o777 == 0o666 & ~_UMASK
+
+
+async def test_bom_no_se_duplica(tmp_path: Path) -> None:
+    f = tmp_path / "b.txt"
+    f.write_bytes(b"\xef\xbb\xbfhola\r\n")
+    await ESCRIBIR_ARCHIVO.ejecutar({"ruta": "b.txt", "contenido": "\ufeffhola\nmundo\n"}, ctx(tmp_path))
+    assert f.read_bytes() == b"\xef\xbb\xbfhola\r\nmundo\r\n"
+    await EDITAR.ejecutar({"ruta": "b.txt", "antiguo": "\ufeffhola", "nuevo": "\ufeffadiós"}, ctx(tmp_path))
+    assert f.read_bytes() == "\ufeffadiós\r\nmundo\r\n".encode()
+    await ESCRIBIR_ARCHIVO.ejecutar({"ruta": "n.txt", "contenido": "\ufeffnuevo"}, ctx(tmp_path))
+    assert (tmp_path / "n.txt").read_bytes() == b"\xef\xbb\xbfnuevo"

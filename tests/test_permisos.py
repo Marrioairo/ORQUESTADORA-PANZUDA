@@ -260,3 +260,32 @@ def test_reglas_del_proyecto_invalidas_se_ignoran_con_aviso(tmp_path: Path) -> N
     (tmp_path / ".panzuda" / "permisos.toml").write_text("denegar = [1]\n", encoding="utf-8")
     denegar, avisos = cargar_reglas_proyecto(tmp_path)
     assert denegar == [] and avisos
+
+
+# --- Correcciones de la revisión Goldfish de F3 ---------------------------------------
+
+
+@pytest.mark.parametrize("ruta", [".GIT/config", ".Git/hooks/pre-commit", ".ENV", ".Panzuda/permisos.toml"])
+def test_denegar_rutas_sin_mayusculas_tambien_en_linux(tmp_path: Path, ruta: str) -> None:
+    # Sistemas de archivos sin distinción de mayúsculas (WSL /mnt/c, exFAT…) también en Linux.
+    p = politica(tmp_path, "automatico", permitir=["escritura(**)"], windows=False)
+    assert p.evaluar(ESCRIBIR, {"ruta": ruta, "contenido": "x"})[0] is Decision.DENEGAR
+
+
+@pytest.mark.parametrize("ruta", ["id_rsa", "secrets.toml", "x.pem", "a/b.key"])
+def test_escritura_sensible_pregunta_incluso_en_automatico(tmp_path: Path, ruta: str) -> None:
+    p = politica(tmp_path, "automatico", permitir=["escritura(**)"])
+    decision, motivo = p.evaluar(ESCRIBIR, {"ruta": ruta, "contenido": ""})
+    assert decision is Decision.PREGUNTAR and "sensible" in motivo
+
+
+def test_lista_blanca_rechaza_salto_de_linea_final(tmp_path: Path) -> None:
+    assert not es_comando_simple("pytest -q\n")
+    p = politica(tmp_path, permitir=["ejecucion(pytest*)"])
+    assert cmd(p, "pytest -q\n") is Decision.PREGUNTAR
+
+
+def test_regla_con_sujeto_desconocido_se_rechaza() -> None:
+    with pytest.raises(ValueError, match="no es una herramienta"):
+        parsear_regla("ejecutar(pytest*)")
+    assert parsear_regla("editar(src/**)").sujeto == "editar"

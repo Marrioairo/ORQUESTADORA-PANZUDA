@@ -18,6 +18,23 @@ MAX_BYTES_EDITAR = 5 * 1024 * 1024
 MAX_LINEAS_DIFF = 400
 MAX_LINEAS_CONTENIDO = 200
 _BOM = b"\xef\xbb\xbf"
+_BOM_TEXTO = "\ufeff"
+
+
+def _leer_umask() -> int:
+    # os.umask solo se puede leer cambiándolo, y afecta a todo el proceso: se hace una vez, al
+    # importar (antes de que haya hilos escribiendo), nunca desde to_thread.
+    actual = os.umask(0o077)
+    os.umask(actual)
+    return actual
+
+
+_UMASK = _leer_umask()
+
+
+def _sin_bom(texto: str) -> str:
+    """leer_archivo muestra el BOM como U+FEFF y el modelo lo copia: no debe duplicarse."""
+    return texto[1:] if texto.startswith(_BOM_TEXTO) else texto
 
 
 @dataclass
@@ -55,14 +72,14 @@ def _leer_texto(real: Path, ruta: str) -> _Texto:
 
 def _escribir_atomico(real: Path, contenido: str, bom: bool) -> None:
     """Escribe en un temporal del mismo directorio y lo renombra; conserva los permisos si existía."""
-    modo = stat.S_IMODE(real.stat().st_mode) if real.exists() else None
+    # Un archivo nuevo recibe los permisos normales (0666 & ~umask), no los 0600 de mkstemp.
+    modo = stat.S_IMODE(real.stat().st_mode) if real.exists() else 0o666 & ~_UMASK
     real.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{real.name}.", suffix=".tmp", dir=real.parent)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write((_BOM if bom else b"") + contenido.encode("utf-8"))
-        if modo is not None:
-            os.chmod(tmp, modo)
+        os.chmod(tmp, modo)
         os.replace(tmp, real)
     except BaseException:
         try:
@@ -99,7 +116,7 @@ def _contar(diff: str) -> tuple[int, int]:
 
 def _preparar_edicion(args: dict[str, Any], ctx: Contexto) -> tuple[Path, str, _Texto, str]:
     """Devuelve (ruta real, relativa, texto original, texto nuevo) o lanza ErrorHerramienta."""
-    ruta, antiguo, nuevo = args["ruta"], args["antiguo"], args["nuevo"]
+    ruta, antiguo, nuevo = args["ruta"], _sin_bom(args["antiguo"]), _sin_bom(args["nuevo"])
     real, rel = _resolver(ctx, ruta)
     if not real.exists():
         raise ErrorHerramienta(f"'{ruta}' no existe; para crearlo usa escribir_archivo.")
@@ -173,7 +190,7 @@ EDITAR = Herramienta(
 
 def _preparar_escritura(args: dict[str, Any], ctx: Contexto) -> tuple[Path, str, _Texto | None, str]:
     real, rel = _resolver(ctx, args["ruta"])
-    contenido = args["contenido"]
+    contenido = _sin_bom(args["contenido"])
     original = _leer_texto(real, args["ruta"]) if real.exists() else None
     if original is not None and original.crlf and "\r" not in contenido:
         contenido = contenido.replace("\n", "\r\n")  # conserva el estilo de saltos de línea del archivo
@@ -197,7 +214,8 @@ def _vista_escribir(args: dict[str, Any], ctx: Contexto) -> str:
 async def _escribir_archivo(args: dict[str, Any], ctx: Contexto) -> str:
     def hacer() -> str:
         real, rel, original, contenido = _preparar_escritura(args, ctx)
-        _escribir_atomico(real, contenido, original.bom if original else False)
+        bom = original.bom if original else args["contenido"].startswith(_BOM_TEXTO)
+        _escribir_atomico(real, contenido, bom)
         lineas = len(contenido.splitlines())
         if original is None:
             return f"Creado {rel} ({lineas} líneas)."

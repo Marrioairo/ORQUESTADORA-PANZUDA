@@ -83,6 +83,8 @@ class Estado:
         config.avisos.extend(avisos)
         reglas = Reglas(parsear_reglas(config.permitir), [*parsear_reglas(config.denegar), *denegar_proyecto])
         self.politica = Politica(config.permisos, self.confinamiento, reglas)
+        if self.politica.modo == "automatico" and AVISO_AUTOMATICO not in config.avisos:
+            config.avisos.append(AVISO_AUTOMATICO)  # también si viene de config.toml (p. ej. heredado de F2)
         self.confirmar = confirmar
         # Pregunta libre en la consola (p. ej. confirmar el paso a automatico); la fija bucle().
         self.preguntar: Callable[[str], Awaitable[str]] | None = None
@@ -173,17 +175,18 @@ class Pintor:
     def __call__(self, evento: EventoTurno) -> None:
         if isinstance(evento, EjecucionHerramienta):
             self._cambiar(None)
-            self._c.print(f"[cyan]→ {escape(evento.nombre)}[/]({escape(self._r(_args_cortos(evento.argumentos)))})")
+            nombre, args = _seguro(self._r, evento.nombre), _seguro(self._r, _args_cortos(evento.argumentos))
+            self._c.print(f"[cyan]→ {nombre}[/]({args})")
         elif isinstance(evento, ResultadoHerramienta):
             self._cambiar(None)
             marca = "[green]  ✓[/]" if evento.ok else "[red]  ✗[/]"
-            self._c.print(f"{marca} [dim]{escape(self._r(evento.resumen))}[/]")
+            self._c.print(f"{marca} [dim]{_seguro(self._r, evento.resumen)}[/]")
         elif isinstance(evento, RazonamientoDelta):
             self._cambiar("razonamiento")
-            self._c.print(escape(self._r(evento.texto)), end="", style="dim italic", highlight=False, soft_wrap=True)
+            self._c.print(_seguro(self._r, evento.texto), end="", style="dim italic", highlight=False, soft_wrap=True)
         elif isinstance(evento, TextoDelta):
             self._cambiar("texto")
-            self._c.print(escape(self._r(evento.texto)), end="", highlight=False, soft_wrap=True)
+            self._c.print(_seguro(self._r, evento.texto), end="", highlight=False, soft_wrap=True)
 
     def _cambiar(self, modo: str | None) -> None:
         if self._modo is not None and self._modo != modo:
@@ -193,6 +196,29 @@ class Pintor:
     def cerrar(self) -> None:
         if self._modo is not None:
             self._c.print()
+
+
+def _forma_visible(c: int) -> str:
+    return f"\\x{c:02x}" if c <= 0xFF else f"\\u{c:04x}"
+
+
+# Caracteres de control (C0 salvo \n y \t, DEL, C1) y de control bidireccional: un modelo podría
+# usarlos para ocultar o reescribir lo que el usuario ve al confirmar (secuencias ANSI, \r, U+202E…).
+_INVISIBLES = {
+    c: _forma_visible(c)
+    for c in [*range(0x00, 0x20), *range(0x7F, 0xA0), *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x2028, 0x2029]
+    if c not in (0x0A, 0x09)
+}
+
+
+def visible(texto: str) -> str:
+    """Sustituye los caracteres de control por su forma escapada (\\x1b, \\u202e…)."""
+    return texto.translate(_INVISIBLES)
+
+
+def _seguro(redactor: Redactor, texto: str) -> str:
+    """Texto ajeno listo para rich: redactado, sin caracteres de control y sin markup."""
+    return escape(visible(redactor(texto)))
 
 
 def _args_cortos(argumentos: dict[str, object]) -> str:
@@ -208,7 +234,7 @@ def mostrar_error(consola: Console, redactor: Redactor, error: ErrorProveedor | 
         texto = f"[{error.tipo}] {error.mensaje}"
     else:
         texto = str(error)
-    consola.print(f"[bold red]Error:[/] {escape(redactor(texto))}")
+    consola.print(f"[bold red]Error:[/] {_seguro(redactor, texto)}")
 
 
 # --- Cancelación con Ctrl+C (spec §2.2) -----------------------------------------
@@ -400,7 +426,10 @@ def detener_arrancados(estado: Estado) -> None:
             proc.wait(timeout=5)
         except (OSError, subprocess.SubprocessError):
             try:
-                proc.kill()
+                if ES_WINDOWS:
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)  # todo el grupo, no solo el líder
             except OSError:
                 pass
     estado.arrancados.clear()
@@ -445,7 +474,8 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
 
 
 def _pintar_vista(consola: Console, vista: str) -> None:
-    for linea in vista.splitlines():
+    """``vista`` ya viene redactada. Se divide solo por \\n: cualquier otro control se hace visible."""
+    for linea in visible(vista).split("\n"):
         estilo = ""
         if linea.startswith("+") and not linea.startswith("+++"):
             estilo = "green"
@@ -466,9 +496,11 @@ def confirmador_de_consola(
 
     async def confirmar(nombre: str, argumentos: dict[str, object], motivo: str) -> tuple[bool, str]:
         vista, para_sesion = preparar(nombre, argumentos) if preparar else ("", None)
-        consola.print(f"[bold yellow]Permiso:[/] {escape(nombre)}({escape(redactor(_args_cortos(argumentos)))})")
+        consola.print(
+            f"[bold yellow]Permiso:[/] {_seguro(redactor, nombre)}({_seguro(redactor, _args_cortos(argumentos))})"
+        )
         if motivo:
-            consola.print(f"  [yellow]{escape(motivo)}[/]")
+            consola.print(f"  [yellow]{_seguro(redactor, motivo)}[/]")
         if vista:
             _pintar_vista(consola, redactor(vista))
         opciones = "s/N/t, o 'n <motivo>'" if para_sesion else "s/N, o 'n <motivo>'"
