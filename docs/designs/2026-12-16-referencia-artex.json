@@ -1,0 +1,82 @@
+{
+  "documento": {
+    "tipo": "referencia_de_diseno",
+    "titulo": "ARTEX como referencia de arquitectura para el harness",
+    "fecha": "2026-12-16",
+    "estado": "informativo; no es una dependencia ni una decisión tomada",
+    "relacionado_con": ["D2", "D3", "D6"],
+    "fuente_de_datos": "Búsqueda web del 2026-12-16 (F5 Labs, Trellix, Security Boulevard, OODA Loop, pkg.go.dev). No se ha leído el repositorio de código de ARTEX.",
+    "nivel_de_confianza": "Medio. La prensa de seguridad es abundante pero en parte sensacionalista; los detalles técnicos están sin verificar contra el código fuente."
+  },
+  "que_es_artex": {
+    "definicion": "Framework de pentesting autónomo de código abierto que coordina varios agentes LLM para ejecutar una auditoría de principio a fin.",
+    "patron": "Planificador + agentes trabajadores por rol (reconocimiento, escaneo, explotación, informe) que ejecutan herramientas reales contra un alcance definido.",
+    "arquitectura_reportada": {
+      "backend": "Go",
+      "interfaz": "Consola web Next.js embebida",
+      "persistencia": "PostgreSQL",
+      "modelo": "No incluye modelo propio; se conecta a un LLM externo mediante perfiles",
+      "herramientas_de_los_agentes": ["bash", "cliente HTTP", "nmap", "ripgrep", "curl"],
+      "control_humano": "Las acciones sensibles (POST, intentos de explotación, violaciones de alcance) se bloquean hasta que un humano las aprueba"
+    },
+    "licencia": "AGPL-3.0",
+    "estado_del_repositorio": "Incierto. Varias fuentes dicen que el autor original retiró el repositorio público; existen copias y forks (p. ej. pkg.go.dev/github.com/Zeerg/artex)."
+  },
+  "por_que_es_relevante": "Su arquitectura (planificador que reparte pasos a agentes trabajadores, con permisos humanos sobre lo peligroso) es casi idéntica a la del harness que define este repositorio y al enjambre Krishna de BUKI OS. Sirve como referencia para D3.",
+  "avisos": [
+    {
+      "tipo": "licencia",
+      "detalle": "AGPL-3.0 es contagiosa también en uso como servicio por red (cláusula de red). Incorporar su código obligaría a publicar todo el harness bajo AGPL. Para una firma que vende auditorías puede ser inviable.",
+      "implicacion": "No copiar código de ARTEX hasta resolver la licencia del harness (hoy sin definir). Adoptar solo el patrón de diseño."
+    },
+    {
+      "tipo": "reputacion",
+      "detalle": "ARTEX está documentado por Microsoft, Trellix y F5 por su uso por atacantes reales. Depender visiblemente de él es un riesgo de confianza con los clientes.",
+      "implicacion": "Si se adopta el patrón, presentarlo como motor defensivo y autorizado, no como 'el framework del FBI'."
+    },
+    {
+      "tipo": "dato_sin_verificar",
+      "detalle": "Una fuente cita un ID de modelo que no parece real y afirmaciones sobre el FBI que no se han podido confirmar.",
+      "implicacion": "Antes de tomar cualquier detalle técnico como cierto, verificarlo contra el repositorio real."
+    }
+  ],
+  "recomendacion": "No integrar el código de ARTEX. Adoptar su patrón de arquitectura, que además coincide con lo ya planeado, y mantener el alcance autorizado y la aprobación humana como columna vertebral, no como opción.",
+  "que_adoptar": [
+    {
+      "concepto_artex": "Planificador que divide el objetivo en pasos y los reparte",
+      "donde_encaja": "Bucle de agente del harness",
+      "requisito_relacionado": "RF-01"
+    },
+    {
+      "concepto_artex": "Agentes trabajadores por rol (recon/scan/exploit/report)",
+      "donde_encaja": "Sub-agentes del harness; ya existen equivalentes en el enjambre Krishna (scout_agent, compliance_agent, validador de exploits, hardening)"
+    },
+    {
+      "concepto_artex": "Perfiles de LLM intercambiables",
+      "donde_encaja": "Selección de proveedor de modelo",
+      "requisito_relacionado": "RF-03",
+      "decision_relacionada": "D2"
+    },
+    {
+      "concepto_artex": "Acciones sensibles bloqueadas hasta aprobación humana",
+      "donde_encaja": "Modo de permisos del harness; BUKI ya tiene termsafe, tokens por entorno/cabecera, modo supervisado y bóveda",
+      "decision_relacionada": "D6"
+    }
+  ],
+  "que_no_adoptar": [
+    "El código AGPL de ARTEX.",
+    "Su stack (Go + Next.js + PostgreSQL) si el harness se decide en otro lenguaje (D4).",
+    "Su enfoque ofensivo sin alcance ni consentimiento: el harness es para auditoría autorizada y defensa."
+  ],
+  "diferencia_clave_con_nuestra_firma": "Mismo motor (planificador + trabajadores + LLM), pero con el alcance del cliente, el consentimiento y el bloqueo humano como requisitos obligatorios, no como estorbo opcional.",
+  "pasos_si_se_aprueba": [
+    "Añadir en 'definicion_del_producto' (sección 'qué es y qué NO es') que el patrón se inspira en ARTEX pero es defensivo.",
+    "Resolver D2 copiando la idea de 'perfiles' de LLM de ARTEX.",
+    "Tratar el gating de acciones sensibles (D6) como requisito, no como opción.",
+    "Si se quiere profundizar, leer el repositorio real de ARTEX, pero solo tras fijar la licencia del harness."
+  ],
+  "preguntas_abiertas_para_el_usuario": [
+    "¿Qué licencia tendrá el harness? Determina si siquiera se puede mirar de cerca código AGPL.",
+    "¿Autorizas leer el repositorio real de ARTEX para extraer los detalles de su diseño, o nos quedamos con el patrón general?"
+  ]
+}
