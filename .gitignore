@@ -1,0 +1,29 @@
+# Secretos y configuración local (las API keys van por variable de entorno)
+.env
+.env.*
+*.key
+secrets/
+config.local.*
+
+# Sesiones y registros del harness (contienen conversaciones y salidas de herramientas)
+sessions/
+logs/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Editores y sistema
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

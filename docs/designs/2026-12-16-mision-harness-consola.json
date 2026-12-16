@@ -1,0 +1,286 @@
+{
+  "mision": {
+    "id": "MISION-HARNESS-CONSOLA-001",
+    "titulo": "Harness de agentes independiente para consola, con modelos propios",
+    "fecha": "2026-12-16",
+    "estado": "F0 - pendientes D2-D6 (D1 resuelta)",
+    "protocolo": "Protocolo de Factoría Spec-First y Modelo Elephant-Goldfish (EGM)",
+    "repositorio": "https://github.com/Marrioairo/ORQUESTADORA-PANZUDA",
+    "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión."
+  },
+  "diagnostico_del_error": {
+    "lo_que_se_pidio": "Un harness de agentes para trabajar en la consola con modelos propios: un bucle de agente con herramientas y orquestación de sub-agentes, como los harness de DeepSeek u otros orquestadores de agentes.",
+    "lo_que_se_construyo": "swarm/harness.py (KrishnaHarness): una tubería fija de 5 'agentes' que no consultan a ningún modelo. Ejecutan el auditor local en orden y producen un informe, presentado con el mismo menú Rich de krishna/buki.",
+    "por_que_no_es_un_harness": [
+      "No hay modelo de lenguaje en el bucle: ningún agente decide nada; el orden y el resultado están programados.",
+      "No hay herramientas que el modelo pueda pedir (leer, buscar, editar, ejecutar) ni control de permisos sobre ellas.",
+      "No es interactivo: es un comando de un solo disparo que imprime paneles.",
+      "No se puede elegir ni cambiar de modelo, ni trabajar en un proyecto propio."
+    ],
+    "que_se_conserva": "El pipeline de auditoría y la bóveda siguen siendo útiles como HERRAMIENTAS que el nuevo harness podrá invocar (fase F6), no como el harness."
+  },
+  "estado_actual_observado": {
+    "fecha_observacion": "2026-12-16",
+    "ollama": "Instalado; 'ollama list' no muestra ningún modelo descargado.",
+    "ai_core/llm_provider.py": [
+      "Llamadas de un solo turno (sin historial de conversación).",
+      "Sin tool calling ni streaming.",
+      "Tiempos máximos de 12 s (Ollama) y 20 s (API): insuficientes para un agente.",
+      "Si no hay modelo, responde con 'BUKI Offline Heuristics' como si fuera un modelo: el nuevo harness no debe hacer eso.",
+      "Reutilizable: is_secure_endpoint (API key solo por HTTPS salvo loopback) y la idea de proveedor OpenAI-compatible."
+    ],
+    "equipo": "Windows 11, 16 GB de RAM (94,7 % en uso durante la última misión), Python 3.14. Limita los modelos locales a ~7-8B cuantizados o a usar API."
+  },
+  "definicion_del_producto": {
+    "nombre_provisional": "ORQUESTADORA-PANZUDA (repositorio); el nombre del comando de consola está por decidir",
+    "que_es": "Un programa de consola independiente (REPL) donde el usuario conversa con un modelo que actúa como agente: el modelo pide herramientas, el harness las ejecuta con permisos, devuelve los resultados al modelo y repite hasta terminar la tarea. Puede delegar en sub-agentes con su propio contexto.",
+    "bucle_del_agente": [
+      "1. Usuario escribe una tarea en el REPL (o la pasa con -p en modo no interactivo).",
+      "2. El harness envía historial + herramientas disponibles al modelo activo.",
+      "3. El modelo responde con texto (se muestra en streaming) y/o llamadas a herramientas.",
+      "4. El harness valida cada llamada contra la política de permisos; pide confirmación si corresponde.",
+      "5. Ejecuta la herramienta y añade el resultado al historial.",
+      "6. Vuelve al paso 2 hasta que el modelo responde sin pedir herramientas o se alcanza el límite de pasos.",
+      "7. La sesión completa se guarda en disco y puede reanudarse."
+    ],
+    "no_es": [
+      "No es el menú Rich de krishna/buki ni una tubería fija de agentes.",
+      "No es un dashboard web.",
+      "No inventa respuestas cuando no hay modelo: falla con un error claro.",
+      "No depende de Antigravity ni de ningún IDE."
+    ]
+  },
+  "requisitos_funcionales": [
+    {
+      "id": "RF-01",
+      "titulo": "REPL de consola",
+      "detalle": "Prompt interactivo con historial, multilínea, Ctrl+C para cancelar el turno sin cerrar la sesión, salida en streaming."
+    },
+    {
+      "id": "RF-02",
+      "titulo": "Comandos de barra",
+      "detalle": "/model (listar y cambiar modelo), /tools, /permisos, /agentes, /plan, /sesion (guardar, listar, reanudar), /contexto (uso de tokens), /compactar, /salir, /ayuda."
+    },
+    {
+      "id": "RF-03",
+      "titulo": "Proveedores de modelos",
+      "detalle": "Interfaz única de proveedor. Mínimo: Ollama local y cualquier API compatible con OpenAI (DeepSeek, Groq, OpenAI, LM Studio, vLLM). Opcionales: Anthropic y Gemini. Cambio de modelo en caliente."
+    },
+    {
+      "id": "RF-04",
+      "titulo": "Tool calling",
+      "detalle": "Uso del tool calling nativo cuando el modelo lo soporta; para modelos sin él, protocolo de respaldo con bloques JSON validados por esquema."
+    },
+    {
+      "id": "RF-05",
+      "titulo": "Herramientas base",
+      "detalle": "leer_archivo (con rango de líneas), listar, buscar (glob y regex), editar (reemplazo exacto con diff mostrado), escribir_archivo, ejecutar_comando (con tiempo máximo y salida truncada)."
+    },
+    {
+      "id": "RF-06",
+      "titulo": "Permisos",
+      "detalle": "Modos: solo_lectura, preguntar (por defecto) y automatico. Lista de permitidos y denegados por herramienta y patrón de comando. Todo acceso a archivos limitado al directorio de trabajo."
+    },
+    {
+      "id": "RF-07",
+      "titulo": "Sub-agentes y orquestación",
+      "detalle": "Herramienta 'delegar' que lanza un sub-agente con brief autocontenido, modelo y herramientas propios, y devuelve solo su informe final. Roles predefinidos: planificador, trabajador, revisor Goldfish (sin contexto previo). Ejecución en paralelo opcional."
+    },
+    {
+      "id": "RF-08",
+      "titulo": "Contexto de proyecto",
+      "detalle": "Lee un archivo de instrucciones del proyecto (p. ej. AGENTS.md o KRISHNA.md) al iniciar, incluido el protocolo Spec-First/EGM."
+    },
+    {
+      "id": "RF-09",
+      "titulo": "Sesiones",
+      "detalle": "Cada sesión se guarda en JSONL (mensajes, llamadas a herramientas, resultados, modelo usado). Reanudar con /sesion o --resume."
+    },
+    {
+      "id": "RF-10",
+      "titulo": "Gestión de contexto",
+      "detalle": "Conteo aproximado de tokens; compactación por resumen cuando se acerca al límite del modelo."
+    },
+    {
+      "id": "RF-11",
+      "titulo": "Modo no interactivo",
+      "detalle": "krishna-agent -p \"tarea\" --model X para scripts y CI; código de salida distinto de 0 si falla."
+    },
+    {
+      "id": "RF-12",
+      "titulo": "Registro y coste",
+      "detalle": "Log por sesión de tokens de entrada y salida por modelo; coste estimado para APIs de pago."
+    }
+  ],
+  "requisitos_no_funcionales": [
+    {
+      "id": "RNF-01",
+      "titulo": "Seguridad",
+      "detalle": "API keys solo por variables de entorno o archivo de usuario fuera del repo; nunca en el repositorio ni en los logs. API key solo por HTTPS salvo loopback. Servicios internos en 127.0.0.1. Sin ejecución de comandos sin pasar por la política de permisos."
+    },
+    {
+      "id": "RNF-02",
+      "titulo": "Plataformas",
+      "detalle": "Windows 11 (PowerShell) y Linux (BUKI OS / Debian 12). Python 3.11 o superior."
+    },
+    {
+      "id": "RNF-03",
+      "titulo": "Dependencias mínimas",
+      "detalle": "Cliente HTTP y una librería de prompt/salida de consola. Sin frameworks de agentes de terceros salvo decisión D4."
+    },
+    {
+      "id": "RNF-04",
+      "titulo": "Facilidad de prueba",
+      "detalle": "Proveedor simulado con respuestas guionizadas para probar el bucle, permisos y sub-agentes sin red ni modelo."
+    },
+    {
+      "id": "RNF-05",
+      "titulo": "Fallo honesto",
+      "detalle": "Si el modelo no responde, no soporta herramientas o devuelve JSON inválido, el harness lo dice; nunca simula una respuesta."
+    }
+  ],
+  "metodologia": {
+    "ciclo_por_fase": [
+      "1. Spec en docs/designs/ antes de código: alcance, diseño, pruebas y criterios de aceptación.",
+      "2. Revisión Goldfish independiente de la spec; no se avanza con hallazgos Blocker o Major abiertos.",
+      "3. Implementación con lectura económica: localizar antes de leer, bloques de menos de 150 líneas, ediciones delta.",
+      "4. Pruebas automáticas ejecutadas DESPUÉS de la última edición; prueba real con un modelo cuando la fase lo requiera.",
+      "5. Revisión Goldfish de la diff.",
+      "6. Rama, commit en Conventional Commits, PR con CI en verde, fusión con aprobación del usuario."
+    ],
+    "roles": {
+      "Elephant": "Agente con contexto completo: escribe specs, implementa e integra.",
+      "Goldfish": "Sub-agente sin contexto previo con brief autocontenido: revisa specs y diffs, clasifica hallazgos Blocker/Major/Minor/Nit con evidencia archivo:línea."
+    },
+    "qa_gates": {
+      "QA-01": "Nunca reportar pruebas como aprobadas si no se ejecutaron después de la última edición.",
+      "QA-02": "Prohibido modificar, debilitar, saltar o borrar pruebas existentes para forzar un PASS.",
+      "QA-03": "Build o linter sin errores nuevos.",
+      "QA-04/05": "Citar solo lo observado directamente (salidas, archivos, líneas)."
+    },
+    "definicion_de_terminado": "Criterios de aceptación de la fase demostrados en consola real, pruebas en verde en Windows y Linux (CI), spec actualizada y CHANGELOG."
+  },
+  "ruta": [
+    {
+      "fase": "F0",
+      "nombre": "Decisiones y spec",
+      "entregables": [
+        "Respuestas a las decisiones abiertas D1-D6",
+        "docs/designs/<fecha>-harness-consola.md aprobada por Goldfish"
+      ],
+      "criterio_de_aceptacion": "Spec sin hallazgos Blocker/Major y aprobada por el usuario."
+    },
+    {
+      "fase": "F1",
+      "nombre": "Núcleo: proveedores y chat en streaming",
+      "entregables": [
+        "Interfaz Provider con implementaciones Ollama y OpenAI-compatible",
+        "Proveedor simulado para pruebas",
+        "REPL con historial multi-turno, streaming, Ctrl+C y /model"
+      ],
+      "criterio_de_aceptacion": "Conversación de varios turnos con un modelo local y con DeepSeek API desde la consola; cambio de modelo en caliente; error claro si no hay modelo."
+    },
+    {
+      "fase": "F2",
+      "nombre": "Bucle de agente y herramientas de solo lectura",
+      "entregables": [
+        "Bucle modelo-herramienta-resultado con límite de pasos",
+        "Tool calling nativo y protocolo JSON de respaldo",
+        "Herramientas leer_archivo, listar y buscar",
+        "Modo de permisos solo_lectura"
+      ],
+      "criterio_de_aceptacion": "El modelo responde preguntas sobre este repositorio leyendo y buscando archivos por sí mismo; no puede salir del directorio de trabajo."
+    },
+    {
+      "fase": "F3",
+      "nombre": "Escritura y ejecución con permisos",
+      "entregables": [
+        "editar con diff, escribir_archivo, ejecutar_comando",
+        "Modos preguntar y automatico, listas de permitidos y denegados"
+      ],
+      "criterio_de_aceptacion": "El agente corrige un fallo de prueba en un proyecto de ejemplo: muestra el diff, pide permiso, ejecuta las pruebas y confirma que pasan."
+    },
+    {
+      "fase": "F4",
+      "nombre": "Sesiones, contexto y modo no interactivo",
+      "entregables": [
+        "Sesiones JSONL y --resume",
+        "Archivo de instrucciones del proyecto",
+        "Conteo de tokens y /compactar",
+        "-p para scripts"
+      ],
+      "criterio_de_aceptacion": "Reanudar una sesión cerrada y continuar la tarea; una sesión larga se compacta sin perder la tarea en curso."
+    },
+    {
+      "fase": "F5",
+      "nombre": "Orquestador de sub-agentes",
+      "entregables": [
+        "Herramienta delegar con brief autocontenido",
+        "Roles planificador, trabajador y revisor Goldfish",
+        "Ejecución en paralelo y modelo por sub-agente"
+      ],
+      "criterio_de_aceptacion": "Una tarea con spec, implementación y revisión ejecutada por tres sub-agentes con modelos distintos, siguiendo el ciclo Spec-First/EGM."
+    },
+    {
+      "fase": "F6",
+      "nombre": "Integración con BUKI/Krishna",
+      "entregables": [
+        "Herramientas: auditoría local, estado de BUKI Shield, consulta de la bóveda",
+        "Comando en la ISO de BUKI OS"
+      ],
+      "criterio_de_aceptacion": "Desde el harness, el modelo audita el equipo, interpreta el informe y propone acciones; el usuario aprueba cada acción."
+    }
+  ],
+  "decisiones_abiertas": [
+    {
+      "id": "D1",
+      "pregunta": "Nombre y ubicación del proyecto",
+      "opciones": [
+        "Carpeta nueva en este repositorio (p. ej. agent/)",
+        "Repositorio nuevo independiente"
+      ],
+      "recomendacion": "Repositorio nuevo: el harness es independiente de BUKI OS y la integración llega en F6.",
+      "resuelta": "Repositorio nuevo independiente: Marrioairo/ORQUESTADORA-PANZUDA (decisión del usuario, 2026-12-16)."
+    },
+    {
+      "id": "D2",
+      "pregunta": "Qué modelos vas a usar primero",
+      "opciones": [
+        "Ollama local (hoy sin modelos descargados)",
+        "DeepSeek API",
+        "Otros: Groq, OpenAI, Anthropic, Gemini, LM Studio"
+      ],
+      "recomendacion": "DeepSeek API para el desarrollo (tool calling fiable) y un modelo local de 7-8B con tool calling para trabajo sin red."
+    },
+    {
+      "id": "D3",
+      "pregunta": "Qué harness exactamente tomas como referencia",
+      "detalle": "Necesito saber cuál es 'el harness de DeepSeek' que tienes en mente (nombre o enlace) para replicar su forma de trabajo, no su código ni su marca."
+    },
+    {
+      "id": "D4",
+      "pregunta": "Construir el bucle desde cero o apoyarse en una librería de agentes",
+      "recomendacion": "Desde cero con dependencias mínimas: el bucle es pequeño y así controlas permisos y seguridad."
+    },
+    {
+      "id": "D5",
+      "pregunta": "Idioma de implementación",
+      "opciones": [
+        "Python (como el resto del proyecto)",
+        "Otro"
+      ],
+      "recomendacion": "Python 3.11+."
+    },
+    {
+      "id": "D6",
+      "pregunta": "Modo de permisos por defecto",
+      "opciones": [
+        "preguntar",
+        "solo_lectura",
+        "automatico"
+      ],
+      "recomendacion": "preguntar."
+    }
+  ],
+  "primer_paso": "Responder D2-D6. Con esas respuestas se escribe la spec de F0 en docs/designs/, la revisa un Goldfish y empieza F1."
+}
