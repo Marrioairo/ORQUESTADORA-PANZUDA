@@ -1,0 +1,92 @@
+"""Modo no interactivo ``panzuda -p`` (spec F4 §6): un turno, texto final a stdout, códigos de salida."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from typing import Any, TextIO
+
+from panzuda.config import ErrorConfig
+from panzuda.mensajes import ErrorProveedor
+from panzuda.repl import Estado, Pintor, avisar_contexto, mostrar_error
+
+EXIT_OK = 0
+EXIT_TAREA = 1
+EXIT_CONFIG = 2
+EXIT_CANCELADO = 130
+
+# Errores que se arreglan cambiando la configuración o el proveedor, no reintentando la tarea (código 2).
+ERRORES_CONFIG = frozenset({"configuracion", "autenticacion", "sin_conexion", "modelo_no_existe", "sin_herramientas"})
+
+MOTIVO_DENEGADO = (
+    "denegado: en el modo no interactivo (-p) no se pregunta. Para permitirlo, el usuario debe añadir una regla "
+    "'permitir' o usar --permisos automatico."
+)
+
+
+async def denegar_siempre(_nombre: str, _argumentos: dict[str, Any], _motivo: str) -> tuple[bool, str]:
+    """Confirmador de -p: nunca pregunta, aunque haya terminal (F4 §6)."""
+    return False, MOTIVO_DENEGADO
+
+
+def leer_tarea(valor: str, entrada: TextIO) -> str:
+    """``-p -`` lee stdin; con una terminal falla en vez de esperar. Lanza ValueError con el motivo."""
+    if valor == "-":
+        if entrada.isatty():
+            raise ValueError("-p - lee la tarea de la entrada estándar, pero es una terminal; usa una tubería")
+        valor = entrada.read()
+    if not valor.strip():
+        raise ValueError("la tarea está vacía")
+    return valor
+
+
+def codigo_de_error(error: ErrorProveedor) -> int:
+    return EXIT_CONFIG if error.tipo in ERRORES_CONFIG else EXIT_TAREA
+
+
+async def ejecutar(estado: Estado, tarea: str, salida: TextIO, timeout: float | None = None) -> int:
+    """Ejecuta un turno. El progreso y los errores van a ``estado.consola`` (stderr)."""
+    c = estado.consola
+    if not estado.perfil or not estado.modelo:
+        mostrar_error(c, estado.redactor, "No hay modelo activo: usa --model perfil:modelo o 'modelo' en config.toml.")
+        return EXIT_CONFIG
+    try:
+        proveedor = estado.proveedor(estado.perfil)
+    except ErrorConfig as e:
+        mostrar_error(c, estado.redactor, e)
+        return EXIT_CONFIG
+    pintor = Pintor(c, estado.redactor, mostrar_texto=False)
+    coro = estado.conversacion.turno(proveedor, estado.modelo, tarea, pintor, estado.opciones())
+    try:
+        resultado = await asyncio.wait_for(coro, timeout) if timeout else await coro
+    except TimeoutError:
+        pintor.cerrar()
+        estado.persistir()  # el historial ya está reparado: "cancelado"
+        mostrar_error(c, estado.redactor, f"Se agotó el tiempo máximo (--timeout {timeout:g} s).")
+        return EXIT_TAREA
+    except asyncio.CancelledError:
+        pintor.cerrar()
+        estado.persistir()
+        raise
+    pintor.cerrar()
+    estado.ultimo_uso = resultado.uso
+    estado.persistir()
+    if resultado.error:
+        mostrar_error(c, estado.redactor, resultado.error)
+        return codigo_de_error(resultado.error)
+    texto = estado.redactor(resultado.texto)  # sin visible(): stdout debe servir a scripts (F4 §6)
+    salida.write(texto if texto.endswith("\n") else texto + "\n")
+    salida.flush()
+    avisar_contexto(estado)
+    return EXIT_OK
+
+
+def ejecutar_sincrono(estado: Estado, tarea: str, timeout: float | None) -> int:
+    try:
+        return asyncio.run(ejecutar(estado, tarea, sys.stdout, timeout))
+    except KeyboardInterrupt:
+        return EXIT_CANCELADO
+    finally:
+        if estado.sesion is not None and estado.sesion.existe:
+            estado.consola.print(f"[dim]Sesión {estado.sesion.id}[/]", highlight=False)  # el id, a stderr
+        estado.cerrar_sesion()

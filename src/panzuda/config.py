@@ -72,6 +72,9 @@ class Perfil:
     uso_en_stream: bool = True
     reenviar_razonamiento: str = "nunca"
     arranque: list[str] | None = None
+    # Precios en dólares por millón de tokens (opcionales): coste estimado en /contexto (F4 §5).
+    precio_entrada: float | None = None
+    precio_salida: float | None = None
 
     def resolver_url(self, sobrescrita: str | None = None, entorno: Mapping[str, str] | None = None) -> str:
         """URL efectiva: /proveedor url > variable base_url_env > base_url (D8)."""
@@ -99,6 +102,7 @@ class Config:
     permitir: list[str] = field(default_factory=list)
     denegar: list[str] = field(default_factory=list)
     entorno_excluir: list[str] = field(default_factory=list)  # se suma a la lista por defecto
+    instrucciones_proyecto: list[str] = field(default_factory=lambda: ["AGENTS.md", "KRISHNA.md", "CLAUDE.md"])
 
     def variables_protegidas(self) -> frozenset[str]:
         """clave_env y base_url_env de todos los perfiles: nunca llegan a ejecutar_comando (spec §5)."""
@@ -194,6 +198,16 @@ def _perfil_desde(nombre: str, datos: object) -> Perfil:
         or (isinstance(perfil.arranque, list) and all(isinstance(a, str) for a in perfil.arranque)),
         "arranque debe ser una lista de textos.",
     )
+    debe(
+        perfil.contexto is None or (isinstance(perfil.contexto, int) and perfil.contexto > 0),
+        "contexto debe ser un entero positivo (tokens).",
+    )
+    for campo in ("precio_entrada", "precio_salida"):
+        valor = getattr(perfil, campo)
+        debe(
+            valor is None or (isinstance(valor, int | float) and not isinstance(valor, bool) and valor >= 0),
+            f"{campo} debe ser un número >= 0 (dólares por millón de tokens).",
+        )
     if perfil.base_url:
         validar_url(perfil.base_url, f"perfil '{nombre}'")
     _validar_arranque(nombre, perfil)
@@ -230,7 +244,15 @@ def cargar(ruta: Path | None = None) -> Config:
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise ErrorConfig(f"{ruta} no es TOML válido: {e}") from None
 
-    conocidas = {"modelo_por_defecto", "permisos", "proveedores", "permitir", "denegar", "entorno_excluir"}
+    conocidas = {
+        "modelo_por_defecto",
+        "permisos",
+        "proveedores",
+        "permitir",
+        "denegar",
+        "entorno_excluir",
+        "instrucciones_proyecto",
+    }
     desconocidas = set(datos) - conocidas
     if desconocidas:
         raise ErrorConfig(f"{ruta}: claves desconocidas {sorted(desconocidas)}.")
@@ -244,7 +266,7 @@ def cargar(ruta: Path | None = None) -> Config:
         raise ErrorConfig(f"{ruta}: permisos debe ser uno de {MODOS_PERMISOS}.")
 
     listas: dict[str, list[str]] = {}
-    for clave in ("permitir", "denegar", "entorno_excluir"):
+    for clave in ("permitir", "denegar", "entorno_excluir", "instrucciones_proyecto"):
         valor = datos.get(clave, [])
         if not isinstance(valor, list) or not all(isinstance(x, str) and x.strip() for x in valor):
             raise ErrorConfig(f"{ruta}: '{clave}' debe ser una lista de textos no vacíos.")
@@ -265,6 +287,10 @@ def cargar(ruta: Path | None = None) -> Config:
         denegar=listas["denegar"],
         entorno_excluir=listas["entorno_excluir"],
     )
+    if "instrucciones_proyecto" in datos:
+        if any("/" in n or "\\" in n or n in (".", "..") for n in listas["instrucciones_proyecto"]):
+            raise ErrorConfig(f"{ruta}: 'instrucciones_proyecto' solo admite nombres de archivo, sin rutas.")
+        config.instrucciones_proyecto = listas["instrucciones_proyecto"]
     defecto = datos.get("modelo_por_defecto")
     if defecto is None:
         config.avisos.append("No hay modelo_por_defecto: elige uno con /model perfil:modelo.")

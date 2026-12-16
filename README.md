@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F3: edición y ejecución con permisos.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las sesiones guardadas y el modo `-p` llegan en F4.
+**Fase F4: sesiones, contexto y modo no interactivo.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Los sub-agentes llegan en F5.
 
 | Fase | Contenido |
 |---|---|
@@ -57,7 +57,12 @@ Reglas de seguridad:
 ```
 panzuda                                  # usa modelo_por_defecto
 panzuda --model kaggle:qwen2.5-coder:7b
+panzuda --resume                         # continúa la última sesión de este directorio
+panzuda -p "ejecuta las pruebas y resume los fallos" --model deepseek:deepseek-chat
+git diff | panzuda -p - --permisos solo_lectura
 ```
+
+Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo que necesitaría tu permiso se deniega (usa reglas `permitir` o `--permisos automatico` si lo quieres). Códigos de salida: `0` bien, `1` fallo de la tarea (límite de pasos, 429, `--timeout`), `2` configuración o proveedor (sin modelo, clave, conexión, `--resume` sin sesión), `130` Ctrl+C. `--sin-sesion` no guarda nada.
 
 | Comando | Qué hace |
 |---|---|
@@ -68,6 +73,9 @@ panzuda --model kaggle:qwen2.5-coder:7b
 | `/proveedor arrancar bonsai` | Arranca el servidor local del perfil (su `arranque`, por ejemplo llama-server). Se detiene al salir. |
 | `/tools` | Herramientas disponibles, modo de permisos y directorio de trabajo. |
 | `/permisos` | Muestra el modo y las reglas. `/permisos solo_lectura\|preguntar\|automatico` lo cambia. |
+| `/sesion` | Sesión actual. `/sesion lista`, `/sesion nueva`, `/sesion reanudar <id>`, `/sesion borrar <id>`. |
+| `/contexto` | Tokens usados frente al `contexto` del perfil, instrucciones cargadas, uso y coste estimado. `/contexto recargar` relee `AGENTS.md`. |
+| `/compactar [N]` | Resume los turnos antiguos con el modelo activo y conserva los últimos N (2 por defecto). Avisa al 80 % del contexto. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
 
 ### Permisos
@@ -80,6 +88,10 @@ panzuda --model kaggle:qwen2.5-coder:7b
 - **Reglas `permitir`/`denegar`:** en `config.toml` (ver `config.ejemplo.toml`). Un proyecto puede añadir restricciones en `.panzuda/permisos.toml`, con `denegar = [...]`.
 - **`--permisos solo_lectura`** al arrancar, para trabajar sin riesgo.
 - **`ejecutar_comando`** no recibe tus claves: se quitan del entorno las variables de los perfiles y las que acaban en `_KEY`, `_TOKEN`, etc.
+
+### Sesiones e instrucciones
+- Las sesiones se guardan en `%LOCALAPPDATA%\panzuda\sesiones` (Windows) o `~/.local/share/panzuda/sesiones` (Linux), sin tus claves. Pueden contener salidas de herramientas (por ejemplo, un `.env` que permitiste leer): bórralas con `/sesion borrar <id>`.
+- Si el directorio tiene `AGENTS.md`, `KRISHNA.md` o `CLAUDE.md` (el primero que exista), el modelo lo recibe como instrucciones del proyecto. No pueden cambiar los permisos.
 
 En el prompt:
 - **Ctrl+C** cancela la respuesta en curso sin cerrar la sesión.

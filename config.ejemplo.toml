@@ -14,6 +14,8 @@ permitir = ["ejecutar_comando(git status*)", "ejecutar_comando(git diff*)", "eje
 denegar = ["ejecutar_comando(*curl*)"]
 # Variables que tampoco llegan a ejecutar_comando (se suman a *_KEY, *_TOKEN, *SECRET*, *_PASSWORD…).
 entorno_excluir = []
+# Instrucciones del proyecto: se carga el primero que exista en el directorio de trabajo (F4).
+instrucciones_proyecto = ["AGENTS.md", "KRISHNA.md", "CLAUDE.md"]
 
 [proveedores.deepseek]
 tipo = "openai"
@@ -22,6 +24,9 @@ clave_env = "DEEPSEEK_API_KEY"
 herramientas = "nativo"
 reenviar_razonamiento = "siempre"   # DeepSeek lo exige cuando hay herramientas
 modelos = ["deepseek-chat", "deepseek-reasoner"]
+contexto = 65536          # tokens de la ventana: /contexto y el aviso al 80 % (ajústalo a tu modelo)
+# precio_entrada = 0.0    # $ por millón de tokens, para el coste estimado de /contexto; consulta la tarifa vigente
+# precio_salida = 0.0
 
 [proveedores.openrouter]
 tipo = "openai"
