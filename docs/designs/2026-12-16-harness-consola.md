@@ -1,7 +1,7 @@
 # Spec F0 — Harness de agentes para consola (ORQUESTADORA-PANZUDA)
 
 - **Fecha:** 2026-12-16
-- **Estado:** revisada por Goldfish (3 rondas, sin Blocker ni Major abiertos); pendiente de aprobación del usuario
+- **Estado:** aprobada por el usuario el 2026-12-16 (revisada por Goldfish en 3 rondas, sin Blocker ni Major abiertos). La desviación del criterio F1 (puente en lugar de modelo local) y el nombre de comando `panzuda` también quedan aprobados.
 - **Misión:** [`2026-12-16-mision-harness-consola.json`](2026-12-16-mision-harness-consola.json) (requisitos RF-01…RF-13, RNF-01…RNF-05, decisiones D1–D8)
 - **Fases que cubre:** arquitectura general (F1–F6) y diseño detallado de F1–F3. F4–F6 se detallarán en specs propias antes de implementarse.
 
@@ -25,7 +25,7 @@ Funciona con cualquier proveedor que el usuario configure en un archivo de usuar
 
 ### 1.3 Nombre
 - Paquete: `panzuda`.
-- Comando: `panzuda`. Es una propuesta: el nombre del comando sigue pendiente de que el usuario lo confirme, y cambiarlo solo afecta a `pyproject.toml`.
+- Comando: `panzuda`, aprobado por el usuario el 2026-12-16.
 
 ## 2. Arquitectura
 
@@ -373,7 +373,7 @@ denegar  = ["ejecutar_comando(*rm -rf*)", "ejecutar_comando(*Remove-Item*-Recurs
   - El usuario la aprueba.
 - **F1:**
   1. Conversación de varios turnos con streaming, en consola real, con DeepSeek API y con el puente de Kaggle o Colab.
-   - **Desviación respecto a la misión, pendiente de aprobación del usuario:** la misión pide un modelo local. Se sustituye por el puente porque el equipo tiene ~1 GB de RAM libre y no tiene GPU.
+   - **Desviación respecto a la misión, aprobada por el usuario el 2026-12-16:** la misión pide un modelo local. Se sustituye por el puente porque el equipo tiene ~1 GB de RAM libre y no tiene GPU.
    - El modelo local, cyber-rabbit en Ollama o Bonsai, se probará cuando haya RAM.
   2. `/model` cambia de modelo en caliente y conserva el historial.
   3. Sin modelo configurado, o con el puente caído, se muestra un error claro en el REPL y no hay respuesta simulada. El código de salida 2 se verifica en F4, con `-p`.

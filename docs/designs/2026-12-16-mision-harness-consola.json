@@ -3,10 +3,11 @@
     "id": "MISION-HARNESS-CONSOLA-001",
     "titulo": "Harness de agentes independiente para consola, con modelos propios",
     "fecha": "2026-12-16",
-    "estado": "F0 - D1-D8 resueltas; siguiente paso: spec de F0 y revisión Goldfish",
+    "estado": "F0 completada: spec docs/designs/2026-12-16-harness-consola.md aprobada por el usuario (2026-12-16). Siguiente: F1.",
     "protocolo": "Protocolo de Factoría Spec-First y Modelo Elephant-Goldfish (EGM)",
     "repositorio": "https://github.com/Marrioairo/ORQUESTADORA-PANZUDA",
-    "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión."
+    "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión.",
+    "comando": "panzuda"
   },
   "diagnostico_del_error": {
     "lo_que_se_pidio": "Un harness de agentes para trabajar en la consola con modelos propios: un bucle de agente con herramientas y orquestación de sub-agentes, como los harness de DeepSeek u otros orquestadores de agentes.",
