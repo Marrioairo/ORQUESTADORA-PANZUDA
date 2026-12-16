@@ -1,0 +1,131 @@
+{
+  "brief": {
+    "id": "BRIEF-INVENTARIO-MODELOS-001",
+    "fecha": "2026-12-16",
+    "destinatario": "Agente de Antigravity en el PC del usuario (Windows 11, PowerShell)",
+    "mision_relacionada": "docs/designs/2026-12-16-mision-harness-consola.json, decisión D2",
+    "objetivo": "Hacer un inventario general, de solo lectura, de todos los modelos de lenguaje que el usuario ya tiene disponibles: locales, en la nube vía puente (Kaggle y Colab) y por API. El resultado sirve para decidir qué modelos usará primero el harness ORQUESTADORA-PANZUDA."
+  },
+  "reglas_obligatorias": [
+    "SOLO LECTURA: no descargues, actualices, borres, muevas ni copies ningún modelo. Prohibido 'ollama pull', 'ollama rm', 'ollama cp', 'ollama create' y cualquier descarga equivalente en LM Studio, Hugging Face, pip o similares.",
+    "No ejecutes ni cargues modelos ('ollama run', inferencias de prueba): el equipo tiene 16 GB de RAM y suele estar por encima del 90 % de uso.",
+    "SECRETOS: nunca leas, muestres, copies ni guardes el VALOR de una API key, token o contraseña. Solo puedes informar del NOMBRE de la variable o del archivo y de si existe. Si un archivo de configuración contiene una clave, informa de la ruta y escribe '<REDACTADO>' en lugar del valor.",
+    "URLs de túnel (ngrok, cloudflared, etc.): informa solo del tipo de túnel y del dominio base (p. ej. '*.ngrok-free.app'), nunca de la URL completa ni de tokens de autenticación del túnel.",
+    "No envíes peticiones de red salvo en la fase opcional F5 y solo si el usuario la aprueba explícitamente en el chat.",
+    "No hagas commit del resultado ni lo subas a ningún sitio: el usuario lo revisará y lo pegará él mismo.",
+    "Si un comando falla o una herramienta no está instalada, anótalo en el resultado como 'no_encontrado' o con el error y sigue; no instales nada para suplirlo.",
+    "Fallo honesto: no inventes modelos ni datos. Si algo no se puede comprobar, márcalo como 'no_verificado'."
+  ],
+  "fases": [
+    {
+      "id": "F1",
+      "nombre": "Equipo",
+      "pasos": [
+        "Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory",
+        "Get-CimInstance Win32_OperatingSystem | Select-Object FreePhysicalMemory",
+        "Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, DriverVersion",
+        "nvidia-smi --query-gpu=name,memory.total --format=csv  (si existe)",
+        "Get-PSDrive -PSProvider FileSystem | Select-Object Name, Used, Free",
+        "python --version; py -0p  (versiones de Python instaladas)"
+      ]
+    },
+    {
+      "id": "F2",
+      "nombre": "Modelos locales",
+      "pasos": [
+        "Ollama: 'ollama --version', 'ollama list', 'ollama ps'. Para cada modelo de la lista: 'ollama show <modelo>' (arquitectura, parámetros, cuantización, contexto, y si su plantilla declara soporte de herramientas/tools). Ruta de modelos: $env:OLLAMA_MODELS o $env:USERPROFILE\\.ollama\\models; tamaño total de la carpeta blobs.",
+        "LM Studio: buscar *.gguf en $env:USERPROFILE\\.lmstudio\\models y $env:USERPROFILE\\.cache\\lm-studio\\models; si existe el CLI 'lms', ejecutar 'lms ls'.",
+        "Hugging Face: listar carpetas en $env:USERPROFILE\\.cache\\huggingface\\hub (nombre del repo y tamaño). Si existe 'huggingface-cli', ejecutar 'huggingface-cli scan-cache'.",
+        "Otros: buscar archivos *.gguf, *.safetensors y *.bin mayores de 500 MB en las unidades locales (excluir C:\\Windows y Program Files), con ruta y tamaño. Comprobar si existen llama.cpp (llama-server), GPT4All, Jan, KoboldCpp, text-generation-webui u Open WebUI."
+      ]
+    },
+    {
+      "id": "F3",
+      "nombre": "Nube vía puente (Kaggle y Colab)",
+      "pasos": [
+        "Kaggle: comprobar si existe $env:USERPROFILE\\.kaggle\\kaggle.json (solo existencia, NO leer su contenido) y si está instalado el CLI 'kaggle'. Si lo está y ya tiene credenciales, 'kaggle kernels list --mine' para listar notebooks (solo título y referencia).",
+        "Notebooks del puente: buscar *.ipynb y *.py en las carpetas de proyectos y en la carpeta sincronizada de Google Drive (si existe) que mencionen ngrok, pyngrok, cloudflared, localtunnel, ollama serve, vllm, llama-server, text-generation-webui o colab. Para cada uno: ruta, qué servidor de modelos arranca, qué modelos carga (nombre/ID), qué túnel usa, qué endpoint expone (/v1/chat/completions, /api/chat u otro) y qué GPU pide (T4, P100, 2xT4, A100…).",
+        "Clientes locales del puente: scripts o configuraciones en el PC que apunten a esos túneles (solo ruta y tipo, sin URL completa ni tokens).",
+        "Si existen 'ngrok' o 'cloudflared' en el PC: versión y ruta del archivo de configuración (sin leer authtoken)."
+      ]
+    },
+    {
+      "id": "F4",
+      "nombre": "Modelos por API",
+      "pasos": [
+        "Variables de entorno (usuario, máquina y proceso): listar SOLO los NOMBRES que coincidan con API_KEY, _TOKEN, OPENAI, DEEPSEEK, GROQ, ANTHROPIC, GEMINI, GOOGLE, MISTRAL, OPENROUTER, TOGETHER, FIREWORKS, CEREBRAS, XAI, COHERE, HF_, HUGGING, KAGGLE, NGROK, OLLAMA, LMSTUDIO. Ejemplo: [Environment]::GetEnvironmentVariables('User').Keys.",
+        "Archivos .env: buscar archivos .env y .env.* en las carpetas de proyectos y listar solo ruta y NOMBRES de variables (nunca valores).",
+        "Configuraciones de herramientas de IA ya instaladas (proveedor, base_url y modelos configurados; claves como '<REDACTADO>'): Antigravity, Claude Code (~/.claude), Continue (~/.continue), Cline/Roo, Cursor, Aider (.aider.conf.yml), Open WebUI, LM Studio, Jan, LiteLLM y cualquier otra que encuentres."
+      ]
+    },
+    {
+      "id": "F5",
+      "nombre": "Comprobación en vivo (OPCIONAL, requiere aprobación explícita del usuario)",
+      "pasos": [
+        "Pide permiso al usuario antes de empezar esta fase. Si no lo da, sáltala y marca sus campos como 'no_verificado'.",
+        "Ollama local: GET http://127.0.0.1:11434/api/tags (no consume tokens).",
+        "Por cada API con clave configurada: GET <base_url>/models solo por HTTPS (no consume tokens). No hagas ninguna petición de chat ni de completado. Informa solo de código de estado y de los IDs de modelo disponibles.",
+        "Puentes de Kaggle/Colab: solo si el usuario confirma que hay una sesión activa; GET a /v1/models o /api/tags."
+      ]
+    }
+  ],
+  "salida": {
+    "archivo": "inventario-modelos.json en el escritorio del usuario ($env:USERPROFILE\\Desktop). No dentro del repositorio.",
+    "ademas": "Muestra en el chat un resumen corto en español: número de modelos por origen, los que soportan herramientas y lo que no se pudo verificar.",
+    "esquema": {
+      "generado": "fecha ISO 8601",
+      "equipo": {
+        "ram_total_gb": 0,
+        "ram_libre_gb": 0,
+        "gpu": [{ "nombre": "", "vram_gb": 0 }],
+        "disco_libre_gb": { "C": 0 },
+        "python": [""]
+      },
+      "locales": [
+        {
+          "motor": "ollama | lmstudio | huggingface | llama.cpp | otro",
+          "modelo": "",
+          "parametros": "p. ej. 7.6B",
+          "cuantizacion": "p. ej. Q4_K_M",
+          "contexto_max": 0,
+          "tamano_gb": 0,
+          "soporta_herramientas": "si | no | no_verificado",
+          "ruta": ""
+        }
+      ],
+      "nube_puente": [
+        {
+          "plataforma": "kaggle | colab",
+          "notebook": "ruta o referencia",
+          "servidor": "ollama | vllm | llama-server | tgi | otro",
+          "modelos": [""],
+          "gpu": "",
+          "tunel": "ngrok | cloudflared | localtunnel | otro",
+          "dominio_tunel": "solo dominio base",
+          "endpoint": "/v1/chat/completions | /api/chat | otro",
+          "url_cambia_por_sesion": "si | no | no_verificado"
+        }
+      ],
+      "apis": [
+        {
+          "proveedor": "",
+          "base_url": "",
+          "variable_clave": "NOMBRE de la variable o archivo, nunca el valor",
+          "clave_presente": "si | no",
+          "modelos_configurados": [""],
+          "modelos_disponibles_en_vivo": ["solo si se ejecutó F5"],
+          "encontrado_en": "ruta del archivo de configuración o 'variable de entorno'"
+        }
+      ],
+      "herramientas_ia_instaladas": [{ "nombre": "", "version": "", "config": "ruta" }],
+      "no_encontrado_o_errores": [{ "que": "", "detalle": "" }],
+      "no_verificado": [""]
+    }
+  },
+  "criterios_de_aceptacion": [
+    "El archivo de salida es JSON válido y sigue el esquema.",
+    "No contiene ningún valor de API key, token, contraseña ni URL completa de túnel.",
+    "No se descargó, borró ni ejecutó ningún modelo.",
+    "Cada dato procede de un comando o archivo observado; lo no comprobado aparece en 'no_verificado'."
+  ]
+}
