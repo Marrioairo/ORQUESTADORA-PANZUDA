@@ -205,7 +205,7 @@ async def test_buscar_con_glob(proyecto: Path, motor: str) -> None:
 async def test_buscar_no_interpreta_opciones(proyecto: Path, motor: str, tmp_path: Path) -> None:
     marca = tmp_path / "ejecutado"
     # Si regex o ruta se tomaran como opciones de rg, --pre ejecutaría un programa por archivo.
-    args = {"regex": f"--pre=touch {marca}"}
+    args = {"regex": f"--pre=touch {marca.as_posix()}"}  # sin barras invertidas: regex válida también en Windows
     await lectura.BUSCAR.ejecutar(args, ctx(proyecto))
     with pytest.raises(ErrorHerramienta):
         await lectura.BUSCAR.ejecutar({"regex": "x", "ruta": "--pre=touch"}, ctx(proyecto))
