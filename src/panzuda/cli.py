@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from panzuda.repl import Estado, bucle
 
-    estado = Estado(config, Console())
+    estado = Estado(config, Console(emoji=False))  # ":x:" del modelo no debe pintarse como un emoji
     inicial = args.model or config.modelo_por_defecto
     if inicial:
         try:

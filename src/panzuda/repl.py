@@ -176,17 +176,19 @@ class Pintor:
         if isinstance(evento, EjecucionHerramienta):
             self._cambiar(None)
             nombre, args = _seguro(self._r, evento.nombre), _seguro(self._r, _args_cortos(evento.argumentos))
-            self._c.print(f"[cyan]→ {nombre}[/]({args})")
+            self._c.print(f"[cyan]→ {nombre}[/]({args})", emoji=False)
         elif isinstance(evento, ResultadoHerramienta):
             self._cambiar(None)
             marca = "[green]  ✓[/]" if evento.ok else "[red]  ✗[/]"
-            self._c.print(f"{marca} [dim]{_seguro(self._r, evento.resumen)}[/]")
+            self._c.print(f"{marca} [dim]{_seguro(self._r, evento.resumen)}[/]", emoji=False)
         elif isinstance(evento, RazonamientoDelta):
             self._cambiar("razonamiento")
-            self._c.print(_seguro(self._r, evento.texto), end="", style="dim italic", highlight=False, soft_wrap=True)
+            self._c.print(
+                _seguro(self._r, evento.texto), end="", style="dim italic", highlight=False, soft_wrap=True, emoji=False
+            )
         elif isinstance(evento, TextoDelta):
             self._cambiar("texto")
-            self._c.print(_seguro(self._r, evento.texto), end="", highlight=False, soft_wrap=True)
+            self._c.print(_seguro(self._r, evento.texto), end="", highlight=False, soft_wrap=True, emoji=False)
 
     def _cambiar(self, modo: str | None) -> None:
         if self._modo is not None and self._modo != modo:
@@ -206,7 +208,18 @@ def _forma_visible(c: int) -> str:
 # usarlos para ocultar o reescribir lo que el usuario ve al confirmar (secuencias ANSI, \r, U+202E…).
 _INVISIBLES = {
     c: _forma_visible(c)
-    for c in [*range(0x00, 0x20), *range(0x7F, 0xA0), *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0x2028, 0x2029]
+    for c in [
+        *range(0x00, 0x20),
+        *range(0x7F, 0xA0),
+        *range(0x202A, 0x202F),
+        *range(0x2066, 0x206A),
+        0x2028,
+        0x2029,
+        0x061C,
+        *range(0x200B, 0x2010),
+        0x2060,
+        0xFEFF,
+    ]
     if c not in (0x0A, 0x09)
 }
 
@@ -234,7 +247,7 @@ def mostrar_error(consola: Console, redactor: Redactor, error: ErrorProveedor | 
         texto = f"[{error.tipo}] {error.mensaje}"
     else:
         texto = str(error)
-    consola.print(f"[bold red]Error:[/] {_seguro(redactor, texto)}")
+    consola.print(f"[bold red]Error:[/] {_seguro(redactor, texto)}", emoji=False)
 
 
 # --- Cancelación con Ctrl+C (spec §2.2) -----------------------------------------
@@ -424,6 +437,8 @@ def detener_arrancados(estado: Estado) -> None:
             else:
                 os.killpg(proc.pid, signal.SIGTERM)
             proc.wait(timeout=5)
+            if not ES_WINDOWS:
+                os.killpg(proc.pid, signal.SIGKILL)  # hijos del grupo que ignoraron SIGTERM
         except (OSError, subprocess.SubprocessError):
             try:
                 if ES_WINDOWS:
@@ -483,7 +498,7 @@ def _pintar_vista(consola: Console, vista: str) -> None:
             estilo = "red"
         elif linea.startswith("@@"):
             estilo = "cyan"
-        consola.print(f"  {escape(linea)}", style=estilo or None, markup=True, highlight=False)
+        consola.print(f"  {escape(linea)}", style=estilo or None, markup=True, highlight=False, emoji=False)
 
 
 def confirmador_de_consola(
@@ -497,10 +512,11 @@ def confirmador_de_consola(
     async def confirmar(nombre: str, argumentos: dict[str, object], motivo: str) -> tuple[bool, str]:
         vista, para_sesion = preparar(nombre, argumentos) if preparar else ("", None)
         consola.print(
-            f"[bold yellow]Permiso:[/] {_seguro(redactor, nombre)}({_seguro(redactor, _args_cortos(argumentos))})"
+            f"[bold yellow]Permiso:[/] {_seguro(redactor, nombre)}({_seguro(redactor, _args_cortos(argumentos))})",
+            emoji=False,
         )
         if motivo:
-            consola.print(f"  [yellow]{_seguro(redactor, motivo)}[/]")
+            consola.print(f"  [yellow]{_seguro(redactor, motivo)}[/]", emoji=False)
         if vista:
             _pintar_vista(consola, redactor(vista))
         opciones = "s/N/t, o 'n <motivo>'" if para_sesion else "s/N, o 'n <motivo>'"

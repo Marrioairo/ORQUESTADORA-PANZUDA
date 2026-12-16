@@ -18,7 +18,8 @@ from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
 ES_WINDOWS = sys.platform == "win32"
 TIMEOUT_DEFECTO = 120
 TIMEOUT_MAX = 600
-# Lista de la spec (§5) ampliada tras la revisión Goldfish: PGPASSWORD, MYKEY_ID, DATABASE_URL…
+# Lista de la spec (§5) ampliada tras la revisión Goldfish: PGPASSWORD, MYKEY, DATABASE_URL, CI_JOB_JWT…
+# No incluye *AUTH*, que quitaría SSH_AUTH_SOCK y rompería git por ssh.
 ENTORNO_EXCLUIR_DEFECTO = (
     "*_KEY",
     "*_KEY_*",
@@ -33,6 +34,15 @@ ENTORNO_EXCLUIR_DEFECTO = (
     "*CREDENTIAL*",
     "DATABASE_URL",
     "*_DSN",
+    "*_URI",
+    "REDIS_URL",
+    "*JWT*",
+    "*_PASS",
+    "PGPASS*",
+    "*COOKIE*",
+    "*_AUTH",
+    "*__AUTH",
+    "*AUTH_CONFIG*",
 )
 # Se conserva el principio y, sobre todo, el final (donde pytest y los compiladores resumen).
 CABEZA = 4_000

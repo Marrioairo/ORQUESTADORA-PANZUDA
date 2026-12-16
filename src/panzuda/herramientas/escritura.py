@@ -21,6 +21,8 @@ _BOM = b"\xef\xbb\xbf"
 _BOM_TEXTO = "\ufeff"
 
 
+# Este módulo debe importarse por primera vez desde el hilo principal (lo hace registro_completo()
+# al crear Estado o al validar reglas): _leer_umask cambia el umask del proceso un instante.
 def _leer_umask() -> int:
     # os.umask solo se puede leer cambiándolo, y afecta a todo el proceso: se hace una vez, al
     # importar (antes de que haya hilos escribiendo), nunca desde to_thread.

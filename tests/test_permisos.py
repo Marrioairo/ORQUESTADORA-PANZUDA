@@ -289,3 +289,25 @@ def test_regla_con_sujeto_desconocido_se_rechaza() -> None:
     with pytest.raises(ValueError, match="no es una herramienta"):
         parsear_regla("ejecutar(pytest*)")
     assert parsear_regla("editar(src/**)").sujeto == "editar"
+
+
+# --- Segunda ronda Goldfish ------------------------------------------------------------
+
+
+def test_regla_invalida_del_proyecto_no_anula_las_demas(tmp_path: Path) -> None:
+    (tmp_path / ".panzuda").mkdir()
+    (tmp_path / ".panzuda" / "permisos.toml").write_text(
+        'denegar = ["ejecucion(*curl*)", "Bash(rm*)", "escritura(src/**)", 3]\n', encoding="utf-8"
+    )
+    denegar, avisos = cargar_reglas_proyecto(tmp_path)
+    assert [r.texto for r in denegar] == ["ejecucion(*curl*)", "escritura(src/**)"]
+    assert len(avisos) == 2 and any("Bash" in a for a in avisos)
+
+
+@pytest.mark.parametrize("ruta", ["ID_RSA", "x.PEM", "Secrets.toml", "my_Credentials.json", "sub/.ENV"])
+def test_sensibles_sin_mayusculas_tambien_en_linux(tmp_path: Path, ruta: str) -> None:
+    p = politica(tmp_path, "automatico", permitir=["escritura(**)"], windows=False)
+    assert p.evaluar(LEER, {"ruta": ruta})[0] is Decision.PREGUNTAR
+    # .env* además tiene la escritura denegada por defecto (denegar gana).
+    esperado = Decision.DENEGAR if ruta.lower().endswith(".env") else Decision.PREGUNTAR
+    assert p.evaluar(ESCRIBIR, {"ruta": ruta, "contenido": ""})[0] is esperado

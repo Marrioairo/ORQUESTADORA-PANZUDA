@@ -273,3 +273,11 @@ async def test_bom_no_se_duplica(tmp_path: Path) -> None:
     assert f.read_bytes() == "\ufeffadiós\r\nmundo\r\n".encode()
     await ESCRIBIR_ARCHIVO.ejecutar({"ruta": "n.txt", "contenido": "\ufeffnuevo"}, ctx(tmp_path))
     assert (tmp_path / "n.txt").read_bytes() == b"\xef\xbb\xbfnuevo"
+
+
+def test_entorno_excluye_mas_secretos_pero_no_ssh_auth_sock() -> None:
+    from panzuda.herramientas.ejecucion import ENTORNO_EXCLUIR_DEFECTO
+
+    nombres = ("CI_JOB_JWT", "NPM_CONFIG__AUTH", "DOCKER_AUTH_CONFIG", "PGPASS", "MONGODB_URI", "REDIS_URL", "COOKIE")
+    base = {k: "x" for k in (*nombres, "SSH_AUTH_SOCK", "PATH", "HOME")}
+    assert set(entorno_filtrado(base, set(), ENTORNO_EXCLUIR_DEFECTO)) == {"SSH_AUTH_SOCK", "PATH", "HOME"}

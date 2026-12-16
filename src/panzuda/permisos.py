@@ -136,12 +136,20 @@ def cargar_reglas_proyecto(raiz: Path) -> tuple[list[Regla], list[str]]:
     try:
         datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
         denegar = datos.get("denegar", [])
-        if not isinstance(denegar, list) or not all(isinstance(x, str) for x in denegar):
+        if not isinstance(denegar, list):
             raise ErrorReglas("'denegar' debe ser una lista de textos")
-        reglas = parsear_reglas(denegar)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError, ErrorReglas) as e:
         return [], [f"{ruta} se ignora: {e}"]
+    # Una regla inválida no anula las demás: se descarta solo ella (las restricciones válidas siguen).
+    reglas: list[Regla] = []
     avisos = []
+    for texto in denegar:
+        try:
+            if not isinstance(texto, str):
+                raise ErrorReglas(f"regla {texto!r}: debe ser un texto")
+            reglas.append(parsear_regla(texto))
+        except ErrorReglas as e:
+            avisos.append(f"{ruta}: se descarta {e}")
     if "permitir" in datos:
         avisos.append(f"{ruta}: 'permitir' se ignora; las reglas del proyecto solo pueden restringir.")
     return reglas, avisos
