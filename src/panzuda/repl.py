@@ -256,9 +256,11 @@ class Estado:
     def _cambiar_por_respaldo(self, etiqueta: str) -> None:
         """El cambio se queda y se registra en la sesión (F4.5 §3.2).
 
-        Antes se guarda lo pendiente: el uso de los pasos ya hechos es del modelo saliente.
+        Si queda uso sin guardar, se guarda antes con la etiqueta del modelo saliente. Solo entonces:
+        guardar aquí el ``user`` de un turno que luego falle y se repare rompería la sesión.
         """
-        self.persistir()
+        if self.conversacion.uso_pendiente:
+            self.persistir()
         self.elegir_modelo(etiqueta)
 
     def contexto(self) -> Contexto:

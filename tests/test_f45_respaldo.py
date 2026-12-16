@@ -186,6 +186,19 @@ async def test_error_que_no_salta_no_fija_el_eslabon() -> None:
     assert eventos[-1].tipo == "respuesta_invalida" and p.etiqueta_activa == "p0:m0"
 
 
+async def test_salto_en_el_primer_paso_de_un_turno_fallido_no_rompe_el_guardado(tmp_path: Path) -> None:
+    llamada = LlamadaHerramienta("c1", "listar", "{}")
+    a = ProveedorSimulado([[SIN_SALDO]])
+    b = ProveedorSimulado([[llamada, Fin("tool_calls")], [TextoDelta("ok"), Fin("stop")]])
+    estado, salida = estado_con_respaldo(tmp_path, {"a": a, "b": b}, guardar=True)
+    for perfil in estado.config.perfiles.values():
+        perfil.herramientas = "ninguno"  # b pide una herramienta que no se ofreció: el turno falla sin assistant
+    resultado = await turno(estado, "tarea")
+    assert resultado.error is not None and estado.conversacion.historial == []
+    await turno(estado, "otra")
+    assert not estado.guardado_roto and "No se pudo guardar" not in salida.getvalue()
+
+
 async def test_sin_respaldo_el_comportamiento_es_el_de_f4(tmp_path: Path) -> None:
     a = ProveedorSimulado([[SIN_SALDO]])
     estado, salida = estado_con_respaldo(tmp_path, {"a": a, "b": ProveedorSimulado([])})
@@ -237,6 +250,8 @@ def test_config_respaldo(tmp_path: Path) -> None:
         (402, {"error": {"message": "Insufficient Balance"}}, "sin_saldo"),
         (429, {"error": {"message": "You exceeded your current quota", "code": "insufficient_quota"}}, "sin_saldo"),
         (429, {"error": {"message": "Rate limit reached"}}, "limite"),
+        (400, {"error": {"message": "Your credit balance is too low"}}, "sin_saldo"),
+        (400, {"error": {"message": "campo inválido; ver https://ejemplo.com/billing"}}, "respuesta_invalida"),
     ],
 )
 async def test_openai_sin_saldo(config_basica, monkeypatch, estado, cuerpo, esperado) -> None:

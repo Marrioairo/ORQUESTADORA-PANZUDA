@@ -246,6 +246,8 @@ class ProveedorAnthropic(ProveedorHTTP):
                 f"'{self.nombre}' no tiene credencial: define clave_env en el perfil, "
                 "exporta ANTHROPIC_API_KEY o ejecuta `ant auth login`.",
             )
+        if isinstance(e, anthropic.APIResponseValidationError):
+            return ErrorProveedor("respuesta_invalida", f"'{self.nombre}' devolvió una respuesta malformada.")
         if isinstance(e, anthropic.AnthropicError):
             return ErrorProveedor("configuracion", f"'{self.nombre}': {self._redactor(str(e))[:500]}")
         return self.error_de_excepcion(e)

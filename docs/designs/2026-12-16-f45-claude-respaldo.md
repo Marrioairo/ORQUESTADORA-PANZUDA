@@ -193,3 +193,13 @@ respaldo = ["claude:claude-opus-5-5", "deepseek:deepseek-chat", "kaggle:qwen2.5-
 | 7 | Minor | Tras un salto, el modelo original sale de la cadena si no está en `respaldo`. | Se documenta (README): para poder volver, inclúyelo también en `respaldo`. |
 | 8 | Nit | Tras un error que no salta se podía fijar el eslabón que falló. | `return` explícito. Prueba nueva. |
 | 9 | Nit | `id_seguro` podía dar el mismo id a dos ids distintos. | Si hay que sanear, se añade un resumen SHA-256 de 8 caracteres. Prueba nueva. |
+
+### 7.1 Segunda revisión Goldfish (sobre `bafb639`)
+Sin Blocker ni Major. El revisor rebaja el Major 2: en el REPL y en `-p` el uso ya se guardaba por paso (`al_paso`); el fallo solo se daba sin guardado por paso.
+
+| # | Severidad | Hallazgo | Resolución |
+|---|---|---|---|
+| 1 | Minor (regresión) | Guardar siempre antes del salto escribía el `user` de un turno que luego fallaba y se reparaba: la sesión dejaba de guardarse. | Solo se guarda si queda uso pendiente. Prueba nueva con el escenario reproducido. |
+| 2 | Minor | El 400 → `sin_saldo` miraba el cuerpo entero e incluía "billing". | El 400 solo mira el mensaje extraído y frases específicas ("credit balance is too low", "insufficient balance", "insufficient_quota"). Prueba nueva con un 400 que cita "/billing". |
+| 3 | Minor (sin verificar) | Con un salto a mitad del stream, `Mensaje.contenido` lleva el texto anterior al salto y `extra` no. | Se acepta y se documenta: a Claude se le reenvía `extra` (lo que la API espera); el texto completo es lo que vio el usuario y lo que reciben los demás proveedores. Pendiente de verificar contra la API real y la guía "continuing the conversation". |
+| 4 | Nit | `APIResponseValidationError` salía como `configuracion` y hacía saltar. | → `respuesta_invalida`. |
