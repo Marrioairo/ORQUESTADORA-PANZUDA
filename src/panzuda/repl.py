@@ -1,8 +1,9 @@
-"""REPL de consola (RF-01, RF-02; comandos de F1: /model, /proveedor url, /ayuda, /salir)."""
+"""REPL de consola (RF-01, RF-02). Comandos: /model, /proveedor url, /tools, /ayuda, /salir."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import signal
 import sys
@@ -21,8 +22,19 @@ from panzuda.config import (
     separar_modelo,
     validar_url,
 )
-from panzuda.conversacion import Conversacion, ResultadoTurno
-from panzuda.mensajes import ErrorProveedor, Evento, RazonamientoDelta, TextoDelta
+from panzuda.conversacion import (
+    Confirmador,
+    Conversacion,
+    EjecucionHerramienta,
+    EventoTurno,
+    OpcionesAgente,
+    ResultadoHerramienta,
+    ResultadoTurno,
+)
+from panzuda.herramientas import Contexto, registro_lectura
+from panzuda.herramientas.rutas import Confinamiento
+from panzuda.mensajes import ErrorProveedor, RazonamientoDelta, TextoDelta
+from panzuda.permisos import Politica
 from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
 from panzuda.seguridad import Redactor
 
@@ -34,6 +46,7 @@ Comandos:
   /model <perfil>            pregunta al servidor qué modelos tiene (no gasta tokens)
   /model <perfil>:<modelo>   cambia de modelo en caliente (se conserva el historial)
   /proveedor url <perfil> <url>   fija la URL de un perfil (p. ej. el túnel de Kaggle/Colab)
+  /tools                     herramientas disponibles y modo de permisos
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -42,8 +55,19 @@ FabricaProveedor = Callable[[Perfil, Config, Redactor, str | None], Provider]
 
 
 class Estado:
-    def __init__(self, config: Config, consola: Console, fabrica: FabricaProveedor = crear_proveedor) -> None:
+    def __init__(
+        self,
+        config: Config,
+        consola: Console,
+        fabrica: FabricaProveedor = crear_proveedor,
+        raiz: Path | None = None,
+        confirmar: Confirmador | None = None,
+    ) -> None:
         self.config = config
+        self.confinamiento = Confinamiento(raiz or Path.cwd())
+        self.registro = registro_lectura()
+        self.politica = Politica(config.permisos, self.confinamiento)
+        self.confirmar = confirmar
         self.consola = consola
         self.redactor = Redactor()
         self.conversacion = Conversacion()
@@ -68,6 +92,17 @@ class Estado:
             perfil = self.config.perfiles[nombre]
             self._proveedores[nombre] = self._fabrica(perfil, self.config, self.redactor, self.urls.get(nombre))
         return self._proveedores[nombre]
+
+    def opciones(self) -> OpcionesAgente:
+        modo = self.config.perfiles[self.perfil].herramientas if self.perfil else "nativo"
+        return OpcionesAgente(
+            registro=self.registro,
+            politica=self.politica,
+            contexto=Contexto(self.confinamiento),
+            confirmar=self.confirmar,
+            modo=modo,
+            redactar=self.redactor,
+        )
 
     def elegir_modelo(self, texto: str) -> None:
         perfil, modelo = separar_modelo(texto, self.config.perfiles)
@@ -94,15 +129,22 @@ class Pintor:
         self._r = redactor
         self._modo: str | None = None
 
-    def __call__(self, evento: Evento) -> None:
-        if isinstance(evento, RazonamientoDelta):
+    def __call__(self, evento: EventoTurno) -> None:
+        if isinstance(evento, EjecucionHerramienta):
+            self._cambiar(None)
+            self._c.print(f"[cyan]→ {escape(evento.nombre)}[/]({escape(self._r(_args_cortos(evento.argumentos)))})")
+        elif isinstance(evento, ResultadoHerramienta):
+            self._cambiar(None)
+            marca = "[green]  ✓[/]" if evento.ok else "[red]  ✗[/]"
+            self._c.print(f"{marca} [dim]{escape(self._r(evento.resumen))}[/]")
+        elif isinstance(evento, RazonamientoDelta):
             self._cambiar("razonamiento")
             self._c.print(escape(self._r(evento.texto)), end="", style="dim italic", highlight=False, soft_wrap=True)
         elif isinstance(evento, TextoDelta):
             self._cambiar("texto")
             self._c.print(escape(self._r(evento.texto)), end="", highlight=False, soft_wrap=True)
 
-    def _cambiar(self, modo: str) -> None:
+    def _cambiar(self, modo: str | None) -> None:
         if self._modo is not None and self._modo != modo:
             self._c.print()
         self._modo = modo
@@ -110,6 +152,14 @@ class Pintor:
     def cerrar(self) -> None:
         if self._modo is not None:
             self._c.print()
+
+
+def _args_cortos(argumentos: dict[str, object]) -> str:
+    partes = []
+    for k, v in argumentos.items():
+        texto = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        partes.append(f"{k}={texto[:60]}")
+    return ", ".join(partes)
 
 
 def mostrar_error(consola: Console, redactor: Redactor, error: ErrorProveedor | ErrorConfig | str) -> None:
@@ -164,6 +214,8 @@ async def comando(estado: Estado, linea: str) -> bool:
             await _cmd_model(estado, args)
         elif nombre == "/proveedor":
             _cmd_proveedor(estado, args)
+        elif nombre == "/tools":
+            _cmd_tools(estado)
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
@@ -201,6 +253,20 @@ async def _cmd_model(estado: Estado, args: list[str]) -> None:
     c.print(f"Modelo activo: [bold]{escape(estado.etiqueta)}[/]{escape(aviso)}. Historial conservado.")
 
 
+def _cmd_tools(estado: Estado) -> None:
+    c = estado.consola
+    modo = estado.config.perfiles[estado.perfil].herramientas if estado.perfil else "nativo"
+    if modo == "ninguno":
+        c.print(f"El perfil '{escape(estado.perfil or '')}' tiene herramientas = \"ninguno\": solo chat.")
+        return
+    c.print(
+        f"Herramientas (modo {escape(modo)}, permisos {escape(estado.politica.modo)}, "
+        f"directorio {escape(str(estado.confinamiento.raiz))}):"
+    )
+    for h in estado.registro.todas():
+        c.print(f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria})[/] {escape(h.descripcion)}")
+
+
 def _cmd_proveedor(estado: Estado, args: list[str]) -> None:
     c = estado.consola
     if len(args) == 3 and args[0] == "url":
@@ -232,7 +298,7 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
         return None
     try:
         resultado, cancelado = await ejecutar_cancelable(
-            estado.conversacion.turno(proveedor, estado.modelo, entrada, pintor)
+            estado.conversacion.turno(proveedor, estado.modelo, entrada, pintor, estado.opciones())
         )
     except Exception as e:  # noqa: BLE001 - un fallo inesperado no debe cerrar la sesión (RF-01)
         pintor.cerrar()
@@ -248,6 +314,27 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
     elif resultado.uso:
         c.print(f"[dim]tokens: entrada {resultado.uso.entrada} · salida {resultado.uso.salida}[/]")
     return resultado
+
+
+def confirmador_de_consola(consola: Console, redactor: Redactor, sesion: object) -> Confirmador:
+    """Pregunta s/n en la consola (spec §6.3). Ctrl+C cuenta como "n" y cancela el turno."""
+
+    async def confirmar(nombre: str, argumentos: dict[str, object], motivo: str) -> tuple[bool, str]:
+        consola.print(f"[bold yellow]Permiso:[/] {escape(nombre)}({escape(redactor(_args_cortos(argumentos)))})")
+        if motivo:
+            consola.print(f"  [yellow]{escape(motivo)}[/]")
+        try:
+            respuesta = await sesion.prompt_async("¿Permitir? [s/N, o 'n <motivo>'] ")  # type: ignore[attr-defined]
+        except (KeyboardInterrupt, EOFError):
+            raise asyncio.CancelledError from None
+        palabra, _, resto = respuesta.strip().partition(" ")
+        if palabra.lower() in ("s", "si", "sí", "y", "yes") and not resto:
+            return True, ""
+        if palabra.lower() in ("n", "no"):
+            return False, resto.strip()
+        return False, respuesta.strip()  # cualquier otra cosa deniega y se envía como motivo
+
+    return confirmar
 
 
 def _ignorar_sigint(_signum: int, _frame: object) -> None:
@@ -279,6 +366,8 @@ async def bucle(estado: Estado) -> int:
         history=FileHistory(str(datos / "historial_entrada")), key_bindings=teclas
     )
     c = estado.consola
+    if estado.confirmar is None:
+        estado.confirmar = confirmador_de_consola(c, estado.redactor, PromptSession())
     # Fuera de un turno, un SIGINT que llegue antes de que prompt_toolkit tome el terminal no debe
     # cerrar la sesión (el manejador de asyncio.run cancelaría el programa entero).
     signal.signal(signal.SIGINT, _ignorar_sigint)

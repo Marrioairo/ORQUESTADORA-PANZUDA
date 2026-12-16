@@ -1,13 +1,16 @@
-"""Historial multi-turno y ejecución de un turno de chat (F1).
-
-En F2 este módulo crecerá hasta el bucle de agente con herramientas (spec §4).
-"""
+"""Historial multi-turno y bucle de agente modelo → herramientas → resultados (spec §4)."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+import asyncio
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
 
+from panzuda import protocolo_json
+from panzuda.herramientas import Contexto, ErrorHerramienta, Registro
+from panzuda.herramientas.esquema import validar
 from panzuda.mensajes import (
     ErrorProveedor,
     Evento,
@@ -18,7 +21,46 @@ from panzuda.mensajes import (
     TextoDelta,
     Uso,
 )
+from panzuda.permisos import Decision, Politica
 from panzuda.proveedores import Provider
+
+MAX_PASOS = 25
+MAX_RESULTADO = 20_000
+MAX_INVALIDAS_SEGUIDAS = 2
+
+# (nombre, argumentos, motivo) -> (permitido, motivo_del_usuario)
+Confirmador = Callable[[str, dict[str, Any], str], Awaitable[tuple[bool, str]]]
+
+
+@dataclass
+class EjecucionHerramienta:
+    """Evento de interfaz: el harness va a ejecutar una herramienta."""
+
+    nombre: str
+    argumentos: dict[str, Any]
+
+
+@dataclass
+class ResultadoHerramienta:
+    """Evento de interfaz: resultado (resumido) de una herramienta."""
+
+    nombre: str
+    ok: bool
+    resumen: str
+
+
+EventoTurno = Evento | EjecucionHerramienta | ResultadoHerramienta
+
+
+@dataclass
+class OpcionesAgente:
+    registro: Registro
+    politica: Politica
+    contexto: Contexto
+    confirmar: Confirmador | None = None
+    modo: str = "nativo"  # nativo | json | ninguno (del perfil)
+    max_pasos: int = MAX_PASOS
+    redactar: Callable[[str], str] = field(default=lambda t: t)
 
 
 @dataclass
@@ -27,71 +69,273 @@ class ResultadoTurno:
     texto: str = ""
     error: ErrorProveedor | None = None
     uso: Uso | None = None
+    pasos: int = 0
+
+
+@dataclass
+class _Respuesta:
+    texto: str = ""
+    razonamiento: str = ""
+    llamadas: list[LlamadaHerramienta] = field(default_factory=list)
+    error: ErrorProveedor | None = None
+
+
+def truncar(texto: str, limite: int = MAX_RESULTADO) -> str:
+    if len(texto) <= limite:
+        return texto
+    return texto[:limite] + f"\n[… truncado {len(texto) - limite} caracteres]"
+
+
+def sistema(raiz: str, opciones: OpcionesAgente | None) -> str | None:
+    if opciones is None or opciones.modo == "ninguno":
+        return None
+    texto = (
+        "Eres panzuda, un agente de consola. Directorio de trabajo: "
+        f"{raiz}\n"
+        "Usa las herramientas para leer, listar y buscar archivos de ese directorio en lugar de suponer "
+        "su contenido. No puedes acceder a nada fuera de él. Si una herramienta falla o se deniega, "
+        "lee el motivo y decide qué hacer. Cuando tengas la respuesta, contesta sin pedir más "
+        "herramientas. Responde en el idioma del usuario."
+    )
+    if opciones.modo == "json":
+        texto += "\n\n" + protocolo_json.instrucciones(opciones.registro.esquemas())
+    return texto
 
 
 class Conversacion:
     def __init__(self) -> None:
         self.historial: list[Mensaje] = []
+        self._pendientes: list[LlamadaHerramienta] = []
+        self._modo_pendientes = "nativo"
+        # Modo json: resultados ya obtenidos del paso en curso (se conservan si se interrumpe).
+        self._resultados_json: list[tuple[str, str, str]] = []
+        self._errores_json: list[str] = []
 
     async def turno(
         self,
         proveedor: Provider,
         modelo: str,
         entrada: str,
-        al_evento: Callable[[Evento], None] | None = None,
+        al_evento: Callable[[EventoTurno], None] | None = None,
+        opciones: OpcionesAgente | None = None,
     ) -> ResultadoTurno:
-        """Envía ``entrada`` y transmite la respuesta.
+        """Ejecuta un turno completo del agente.
 
-        Garantías de coherencia del historial (spec §2.2):
-        - El par user/assistant solo queda en el historial cuando el turno termina bien (``Fin``).
-        - Si el turno falla o se cancela (Ctrl+C), el historial queda exactamente como estaba:
-          ni respuesta parcial ni mensaje del usuario suelto, para que la petición siguiente sea
-          válida también en plantillas que exigen alternar roles.
-        La cancelación se propaga (CancelledError) después de restaurar el historial.
+        Coherencia del historial (spec §2.2):
+        - Si el turno falla o se cancela antes de completar ningún paso con herramientas, el
+          historial queda exactamente como estaba.
+        - Si ya hubo pasos, se conservan; las llamadas sin resultado reciben uno de "cancelado"
+          o "no ejecutado" y la respuesta parcial del asistente se descarta.
+        La cancelación se propaga (CancelledError) después de reparar el historial.
         """
-        tamano_previo = len(self.historial)
+        previo = len(self.historial)
         self.historial.append(Mensaje("user", entrada))
+        self._pendientes = []
         try:
-            resultado = await self._recibir(proveedor, modelo, al_evento)
+            resultado = await self._bucle(proveedor, modelo, al_evento, opciones)
+        except asyncio.CancelledError:
+            self._reparar(previo, "cancelado por el usuario")
+            raise
         except BaseException:
-            del self.historial[tamano_previo:]
+            self._reparar(previo, "no ejecutado: error interno del harness")
             raise
         if not resultado.ok:
-            del self.historial[tamano_previo:]
+            self._reparar(previo, "no ejecutado: el turno terminó con un error")
         return resultado
 
-    async def _recibir(
-        self, proveedor: Provider, modelo: str, al_evento: Callable[[Evento], None] | None
+    # -- reparación del historial ----------------------------------------------------
+
+    def _reparar(self, previo: int, motivo: str) -> None:
+        if len(self.historial) == previo + 1:
+            del self.historial[previo:]  # solo el user del turno: como si no hubiera ocurrido
+            return
+        if not self._pendientes:
+            return
+        if self._modo_pendientes == "json":
+            resultados = self._resultados_json + [(ll.id, ll.nombre, motivo) for ll in self._pendientes]
+            texto = protocolo_json.formatear_resultados(resultados, self._errores_json)
+            self.historial.append(Mensaje("user", texto, es_resultado=True))
+        else:
+            for ll in self._pendientes:
+                self.historial.append(Mensaje("tool", motivo, id_llamada=ll.id, nombre_herramienta=ll.nombre))
+        self._pendientes = []
+
+    # -- bucle ---------------------------------------------------------------------------
+
+    async def _bucle(
+        self,
+        proveedor: Provider,
+        modelo: str,
+        al_evento: Callable[[EventoTurno], None] | None,
+        opciones: OpcionesAgente | None,
     ) -> ResultadoTurno:
+        avisar = al_evento or (lambda _e: None)
+        nativas = opciones is not None and opciones.modo == "nativo"
+        esquemas = opciones.registro.esquemas() if nativas and opciones else []
+        texto_sistema = sistema(str(opciones.contexto.confinamiento.raiz), opciones) if opciones else None
+        max_pasos = opciones.max_pasos if opciones else 1
+        uso: Uso | None = None
+        invalidas = 0
+
+        for paso in range(1, max_pasos + 1):
+            mensajes = ([Mensaje("system", texto_sistema)] if texto_sistema else []) + self.historial
+            r, uso_paso = await self._recibir(proveedor, mensajes, esquemas, modelo, avisar)
+            uso = uso_paso or uso
+            if r.error:
+                return ResultadoTurno(False, error=r.error, uso=uso, pasos=paso)
+
+            errores_formato: list[str] = []
+            llamadas = r.llamadas
+            if opciones is not None and opciones.modo == "json":
+                llamadas, errores_formato = protocolo_json.extraer(r.texto)
+
+            if not llamadas and not errores_formato:
+                self.historial.append(Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None))
+                return ResultadoTurno(True, texto=r.texto, uso=uso, pasos=paso)
+
+            if opciones is None or opciones.modo == "ninguno":
+                return ResultadoTurno(
+                    False,
+                    error=ErrorProveedor(
+                        "respuesta_invalida", "El modelo pidió herramientas, pero no se le ofrecieron en este turno."
+                    ),
+                    uso=uso,
+                    pasos=paso,
+                )
+
+            # Se guarda el mensaje del asistente con sus llamadas antes de ejecutarlas.
+            if opciones.modo == "json":
+                self.historial.append(Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None))
+            else:
+                self.historial.append(
+                    Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None, llamadas=list(llamadas))
+                )
+            self._pendientes = list(llamadas)
+            self._modo_pendientes = opciones.modo
+
+            paso_invalido = bool(errores_formato)
+            resultados_json: list[tuple[str, str, str]] = []
+            self._resultados_json, self._errores_json = resultados_json, errores_formato
+            for llamada in llamadas:
+                contenido, invalida = await self._ejecutar(llamada, opciones, avisar)
+                paso_invalido = paso_invalido or invalida
+                if opciones.modo == "json":
+                    resultados_json.append((llamada.id, llamada.nombre, contenido))
+                else:
+                    self.historial.append(
+                        Mensaje("tool", contenido, id_llamada=llamada.id, nombre_herramienta=llamada.nombre)
+                    )
+                self._pendientes.remove(llamada)
+            if opciones.modo == "json":
+                self.historial.append(
+                    Mensaje(
+                        "user", protocolo_json.formatear_resultados(resultados_json, errores_formato), es_resultado=True
+                    )
+                )
+                self._resultados_json, self._errores_json = [], []
+
+            invalidas = invalidas + 1 if paso_invalido else 0
+            if invalidas >= MAX_INVALIDAS_SEGUIDAS:
+                return ResultadoTurno(
+                    False,
+                    error=ErrorProveedor(
+                        "respuesta_invalida",
+                        f"El modelo envió {MAX_INVALIDAS_SEGUIDAS} respuestas seguidas con llamadas inválidas. "
+                        'Prueba con otro modelo o con herramientas = "json"/"nativo" en el perfil.',
+                    ),
+                    uso=uso,
+                    pasos=paso,
+                )
+
+        return ResultadoTurno(
+            False,
+            error=ErrorProveedor("limite", f"Se alcanzó el límite de {max_pasos} pasos sin una respuesta final."),
+            uso=uso,
+            pasos=max_pasos,
+        )
+
+    async def _recibir(
+        self,
+        proveedor: Provider,
+        mensajes: list[Mensaje],
+        esquemas: list[dict[str, Any]],
+        modelo: str,
+        avisar: Callable[[EventoTurno], None],
+    ) -> tuple[_Respuesta, Uso | None]:
+        r = _Respuesta()
         texto: list[str] = []
         razonamiento: list[str] = []
-        llamadas: list[LlamadaHerramienta] = []
         uso: Uso | None = None
-        async for evento in proveedor.chat(self.historial, [], modelo):
-            if al_evento is not None:
-                al_evento(evento)
+        async for evento in proveedor.chat(mensajes, esquemas, modelo):
+            avisar(evento)
             if isinstance(evento, TextoDelta):
                 texto.append(evento.texto)
             elif isinstance(evento, RazonamientoDelta):
                 razonamiento.append(evento.texto)
             elif isinstance(evento, LlamadaHerramienta):
-                llamadas.append(evento)
+                r.llamadas.append(evento)
             elif isinstance(evento, Uso):
                 uso = evento
             elif isinstance(evento, ErrorProveedor):
-                return ResultadoTurno(ok=False, error=evento, uso=uso)
+                r.error = evento
+                break
             elif isinstance(evento, Fin):
                 break
-        completo = "".join(texto)
-        if llamadas:
-            # F1 no ofrece herramientas; si el modelo las pide igualmente, se dice y no se ejecutan.
-            return ResultadoTurno(
-                ok=False,
-                error=ErrorProveedor(
-                    "respuesta_invalida",
-                    "El modelo pidió herramientas, pero esta versión (F1) aún no las ejecuta.",
-                ),
-                uso=uso,
-            )
-        self.historial.append(Mensaje("assistant", completo, razonamiento="".join(razonamiento) or None))
-        return ResultadoTurno(ok=True, texto=completo, uso=uso)
+        r.texto, r.razonamiento = "".join(texto), "".join(razonamiento)
+        return r, uso
+
+    async def _ejecutar(
+        self, llamada: LlamadaHerramienta, opciones: OpcionesAgente, avisar: Callable[[EventoTurno], None]
+    ) -> tuple[str, bool]:
+        """Valida, pide permiso y ejecuta. Devuelve (contenido para el modelo, llamada_invalida)."""
+        herramienta = opciones.registro.obtener(llamada.nombre)
+        if herramienta is None:
+            nombres = ", ".join(h.nombre for h in opciones.registro.todas())
+            return self._fallo(
+                llamada, f"Error: herramienta desconocida '{llamada.nombre}'. Disponibles: {nombres}.", avisar
+            ), True
+        try:
+            args = json.loads(llamada.argumentos_json or "{}")
+        except json.JSONDecodeError as e:
+            return self._fallo(llamada, f"Error: los argumentos no son JSON válido ({e.msg}).", avisar), True
+        errores = validar(herramienta.parametros, args)
+        if errores:
+            return self._fallo(llamada, "Error: argumentos inválidos: " + "; ".join(errores), avisar), True
+
+        decision, motivo = opciones.politica.evaluar(herramienta, args)
+        if decision is Decision.PREGUNTAR:
+            if opciones.confirmar is None:
+                return self._fallo(
+                    llamada, f"Denegado: requiere confirmación ({motivo}) y no hay a quién preguntar.", avisar
+                ), False
+            permitido, motivo_usuario = await opciones.confirmar(herramienta.nombre, args, motivo)
+            if not permitido:
+                extra = f" Motivo: {motivo_usuario}" if motivo_usuario else ""
+                return self._fallo(llamada, f"Denegado por el usuario.{extra}", avisar), False
+        elif decision is Decision.DENEGAR:
+            return self._fallo(llamada, f"Denegado: {motivo}.", avisar), False
+
+        avisar(EjecucionHerramienta(herramienta.nombre, args))
+        try:
+            salida = await herramienta.ejecutar(args, opciones.contexto)
+            ok = True
+        except ErrorHerramienta as e:
+            salida, ok = f"Error: {e}", False
+        except OSError as e:
+            salida, ok = f"Error de E/S en {herramienta.nombre}: {e.strerror or e}", False
+        except Exception as e:  # noqa: BLE001 - un fallo de herramienta no termina el turno (spec §4)
+            salida, ok = f"Error interno en {herramienta.nombre} ({type(e).__name__}): {e}", False
+        contenido = truncar(opciones.redactar(salida))
+        avisar(ResultadoHerramienta(herramienta.nombre, ok, _resumen(contenido)))
+        return contenido, False
+
+    @staticmethod
+    def _fallo(llamada: LlamadaHerramienta, mensaje: str, avisar: Callable[[EventoTurno], None]) -> str:
+        avisar(ResultadoHerramienta(llamada.nombre, False, mensaje))
+        return mensaje
+
+
+def _resumen(contenido: str) -> str:
+    lineas = contenido.count("\n") + 1 if contenido else 0
+    primera = contenido.split("\n", 1)[0][:100]
+    return f"{primera}" + (f" (+{lineas - 1} líneas)" if lineas > 1 else "")

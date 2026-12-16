@@ -17,6 +17,7 @@ from panzuda.mensajes import (
     RazonamientoDelta,
     TextoDelta,
     Uso,
+    fusionar_usuarios,
 )
 from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, ProveedorHTTP, leer_limitado
 
@@ -29,7 +30,9 @@ def mensajes_a_openai(mensajes: list[Mensaje], reenviar_razonamiento: str) -> li
     - "dentro_del_turno": solo en los mensajes del asistente posteriores al último mensaje del usuario.
     - "siempre": en todos los mensajes del asistente que lo tengan (lo exige DeepSeek con tools).
     """
-    ultimo_user = max((i for i, m in enumerate(mensajes) if m.rol == "user"), default=-1)
+    mensajes = fusionar_usuarios(mensajes)
+    # El turno empieza en el último mensaje del usuario real (no en un resultado del protocolo json).
+    ultimo_user = max((i for i, m in enumerate(mensajes) if m.rol == "user" and not m.es_resultado), default=-1)
     salida: list[dict[str, Any]] = []
     for i, m in enumerate(mensajes):
         if m.rol == "tool":
