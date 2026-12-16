@@ -1,0 +1,52 @@
+# Ejemplo de configuración de panzuda. NO pongas claves aquí.
+# Copia este archivo a:
+#   Windows: %APPDATA%\panzuda\config.toml
+#   Linux:   ~/.config/panzuda/config.toml
+# Las claves van en variables de entorno (clave_env = NOMBRE de la variable) o en
+# secrets.toml, junto a config.toml (en Linux, con chmod 600).
+
+modelo_por_defecto = "deepseek:deepseek-chat"
+permisos = "preguntar"
+
+[proveedores.deepseek]
+tipo = "openai"
+base_url = "https://api.deepseek.com/v1"
+clave_env = "DEEPSEEK_API_KEY"
+herramientas = "nativo"
+reenviar_razonamiento = "siempre"   # DeepSeek lo exige cuando hay herramientas
+modelos = ["deepseek-chat", "deepseek-reasoner"]
+
+[proveedores.openrouter]
+tipo = "openai"
+base_url = "https://openrouter.ai/api/v1"
+clave_env = "OPENROUTER_API_KEY"
+modelos = ["anthropic/claude-haiku-4.5"]
+
+[proveedores.gemini]
+tipo = "openai"
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+clave_env = "GOOGLE_API_KEY"
+
+# Puente Kaggle/Colab (Ollama + cloudflared). La URL cambia en cada sesión:
+# fíjala con la variable PANZUDA_URL_KAGGLE o, dentro del REPL, con
+#   /proveedor url kaggle https://<algo>.trycloudflare.com/v1
+[proveedores.kaggle]
+tipo = "openai"
+base_url_env = "PANZUDA_URL_KAGGLE"
+clave_env = "KAGGLE_API_KEY"
+herramientas = "json"
+timeout_lectura_s = 300
+modelos = ["qwen2.5-coder:7b", "cyber-rabbit", "deepseek-r1:7b"]
+
+# Ollama local (cuando haya modelos descargados).
+[proveedores.local]
+tipo = "ollama"
+base_url = "http://127.0.0.1:11434"
+
+# Bonsai de 1 bit con llama-server (fork de PrismML). Preparado para el futuro.
+[proveedores.bonsai]
+tipo = "openai"
+base_url = "http://127.0.0.1:8080/v1"
+herramientas = "json"
+uso_en_stream = false
+arranque = ["llama-server", "-m", "C:/modelos/Bonsai-8B-Q1_0.gguf", "--host", "127.0.0.1", "--port", "8080"]

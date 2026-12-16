@@ -63,6 +63,7 @@ seguridad.py (is_secure_endpoint, redacción de secretos)
   - Ctrl+C durante una confirmación (§6.3) cuenta como "n" y además cancela el turno.
 - **Coherencia del historial tras cancelar o fallar:**
   - Si el corte ocurre en mitad del stream, el mensaje parcial del asistente se descarta del historial; se muestra, pero no se guarda.
+  - En F1, un turno que falla o se cancela deja el historial **exactamente como estaba**, también sin el mensaje del usuario. Así no quedan dos `user` seguidos, que algunas plantillas rechazan, y reintentar no duplica la pregunta.
   - Si el corte ocurre después de guardar un `assistant` con llamadas, se añade un resultado `tool` con "cancelado por el usuario" (o "no ejecutado: error del proveedor") por cada llamada sin resultado.
   - Así, la petición siguiente siempre es válida para las APIs de OpenAI y DeepSeek.
 - Pulsar Ctrl+C con el prompt vacío no cierra la sesión. Para salir: `/salir` o Ctrl+D.
@@ -81,8 +82,6 @@ class Provider(Protocol):
         mensajes: list[Mensaje],
         herramientas: list[EsquemaHerramienta],
         modelo: str,
-        *,
-        cancelar: asyncio.Event | None = None,
     ) -> AsyncIterator[Evento]: ...
 ```
 
@@ -94,7 +93,9 @@ class Provider(Protocol):
 - `Fin(motivo)`
 - `ErrorProveedor(tipo, mensaje)`
 
-Los tipos de error son `sin_conexion`, `autenticacion`, `limite`, `respuesta_invalida`, `modelo_no_existe` y `sin_herramientas`.
+Los tipos de error son `sin_conexion`, `autenticacion`, `limite`, `respuesta_invalida`, `modelo_no_existe`, `sin_herramientas` y `configuracion`. `configuracion` cubre una URL ausente o insegura (D7) y una redirección no seguida.
+
+La cancelación se hace cancelando la tarea del turno, que cierra el stream HTTP. No hace falta un parámetro `cancelar` aparte.
 
 Los mensajes internos usan un formato neutro, con roles `system`, `user`, `assistant` y `tool`; cada adaptador lo traduce al formato de su API.
 

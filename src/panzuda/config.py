@@ -1,0 +1,259 @@
+"""Carga y validación de la configuración del usuario (spec §3.2, §3.3).
+
+La configuración vive FUERA del repositorio:
+- Windows: %APPDATA%\\panzuda\\config.toml
+- Linux:   $XDG_CONFIG_HOME/panzuda/config.toml o ~/.config/panzuda/config.toml
+``PANZUDA_CONFIG`` permite apuntar a otro archivo (útil en pruebas).
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from panzuda.seguridad import es_loopback, host_de, is_secure_endpoint
+
+TIPOS = ("openai", "ollama")
+MODOS_HERRAMIENTAS = ("nativo", "json", "ninguno")
+MODOS_RAZONAMIENTO = ("nunca", "dentro_del_turno", "siempre")
+MODOS_PERMISOS = ("solo_lectura", "preguntar", "automatico")
+
+EJEMPLO = """\
+modelo_por_defecto = "deepseek:deepseek-chat"
+
+[proveedores.deepseek]
+tipo = "openai"
+base_url = "https://api.deepseek.com/v1"
+clave_env = "DEEPSEEK_API_KEY"
+herramientas = "nativo"
+reenviar_razonamiento = "siempre"
+modelos = ["deepseek-chat", "deepseek-reasoner"]
+"""
+
+
+class ErrorConfig(Exception):
+    """Configuración ausente o inválida. El mensaje está pensado para el usuario."""
+
+
+class ErrorClaveAusente(ErrorConfig):
+    """El perfil declara clave_env pero la clave está vacía o no existe (error ``autenticacion``)."""
+
+
+def dir_config() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(base) / "panzuda"
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "panzuda"
+
+
+def ruta_config() -> Path:
+    explicita = os.environ.get("PANZUDA_CONFIG")
+    return Path(explicita) if explicita else dir_config() / "config.toml"
+
+
+@dataclass
+class Perfil:
+    nombre: str
+    tipo: str
+    base_url: str | None = None
+    base_url_env: str | None = None
+    clave_env: str | None = None
+    herramientas: str = "nativo"
+    contexto: int | None = None
+    modelos: list[str] = field(default_factory=list)
+    timeout_lectura_s: float = 300.0
+    uso_en_stream: bool = True
+    reenviar_razonamiento: str = "nunca"
+    arranque: list[str] | None = None
+
+    def resolver_url(self, sobrescrita: str | None = None, entorno: Mapping[str, str] | None = None) -> str:
+        """URL efectiva: /proveedor url > variable base_url_env > base_url (D8)."""
+        entorno = os.environ if entorno is None else entorno
+        url = sobrescrita
+        if not url and self.base_url_env:
+            url = entorno.get(self.base_url_env, "").strip() or None
+        if not url:
+            url = self.base_url
+        if not url:
+            pista = f" o define la variable {self.base_url_env}" if self.base_url_env else ""
+            raise ErrorConfig(f"El perfil '{self.nombre}' no tiene URL: usa /proveedor url {self.nombre} <url>{pista}.")
+        validar_url(url, f"perfil '{self.nombre}'")
+        return url.rstrip("/")
+
+
+@dataclass
+class Config:
+    ruta: Path
+    perfiles: dict[str, Perfil]
+    modelo_por_defecto: str | None = None
+    permisos: str = "preguntar"
+    secretos: dict[str, str] = field(default_factory=dict)
+    avisos: list[str] = field(default_factory=list)
+
+    def clave(self, perfil: Perfil, entorno: Mapping[str, str] | None = None) -> str | None:
+        """Valor de la clave del perfil: variable de entorno o secrets.toml. ``None`` si no usa clave.
+
+        Lanza ErrorConfig si el perfil declara ``clave_env`` pero la clave está vacía o ausente.
+        """
+        if not perfil.clave_env:
+            return None
+        entorno = os.environ if entorno is None else entorno
+        valor = (entorno.get(perfil.clave_env) or self.secretos.get(perfil.clave_env) or "").strip()
+        if not valor:
+            raise ErrorClaveAusente(
+                f"El perfil '{perfil.nombre}' necesita la variable {perfil.clave_env}, que está vacía o no existe."
+            )
+        return valor
+
+
+def validar_url(url: str, donde: str) -> None:
+    try:
+        partes = urlsplit(url)
+    except ValueError as e:
+        raise ErrorConfig(f"URL inválida en {donde}: {e}") from None
+    if partes.scheme not in ("http", "https") or not partes.hostname:
+        raise ErrorConfig(f"URL inválida en {donde}: debe empezar por http:// o https:// e incluir un host.")
+
+
+def comprobar_envio_clave(perfil: Perfil, url: str, tiene_clave: bool) -> None:
+    """Regla D7: nunca se envía una clave por HTTP salvo a loopback."""
+    if tiene_clave and not is_secure_endpoint(url):
+        raise ErrorConfig(
+            f"El perfil '{perfil.nombre}' usa clave y su URL es HTTP a un host que no es loopback "
+            f"({host_de(url)}). La clave solo se envía por HTTPS: usa https:// o quita clave_env "
+            "si ese servidor no la necesita."
+        )
+
+
+def _validar_arranque(nombre: str, perfil: Perfil) -> None:
+    if perfil.arranque is None:
+        return
+    if not perfil.base_url or not es_loopback(host_de(perfil.base_url)):
+        raise ErrorConfig(f"Perfil '{nombre}': 'arranque' solo se permite si base_url es loopback.")
+    args = perfil.arranque
+    for i, arg in enumerate(args):
+        valor = None
+        if arg == "--host" and i + 1 < len(args):
+            valor = args[i + 1]
+        elif arg.startswith("--host="):
+            valor = arg.split("=", 1)[1]
+        if valor is not None and not es_loopback(valor):
+            raise ErrorConfig(f"Perfil '{nombre}': 'arranque' enlaza a {valor}; solo se permite loopback.")
+
+
+def _perfil_desde(nombre: str, datos: object) -> Perfil:
+    if not isinstance(datos, dict):
+        raise ErrorConfig(f"[proveedores.{nombre}] debe ser una tabla.")
+    conocidos = set(Perfil.__dataclass_fields__) - {"nombre"}
+    desconocidos = set(datos) - conocidos
+    if desconocidos:
+        raise ErrorConfig(f"Perfil '{nombre}': claves desconocidas {sorted(desconocidos)}.")
+    try:
+        perfil = Perfil(nombre=nombre, **datos)
+    except TypeError as e:
+        raise ErrorConfig(f"Perfil '{nombre}': {e}") from None
+
+    def debe(cond: bool, msg: str) -> None:
+        if not cond:
+            raise ErrorConfig(f"Perfil '{nombre}': {msg}")
+
+    debe(perfil.tipo in TIPOS, f"tipo debe ser uno de {TIPOS}.")
+    debe(perfil.herramientas in MODOS_HERRAMIENTAS, f"herramientas debe ser uno de {MODOS_HERRAMIENTAS}.")
+    debe(
+        perfil.reenviar_razonamiento in MODOS_RAZONAMIENTO,
+        f"reenviar_razonamiento debe ser uno de {MODOS_RAZONAMIENTO}.",
+    )
+    debe(bool(perfil.base_url or perfil.base_url_env), "falta base_url o base_url_env.")
+    debe(
+        isinstance(perfil.modelos, list) and all(isinstance(m, str) for m in perfil.modelos),
+        "modelos debe ser una lista de textos.",
+    )
+    debe(
+        isinstance(perfil.timeout_lectura_s, int | float) and perfil.timeout_lectura_s > 0,
+        "timeout_lectura_s debe ser un número positivo.",
+    )
+    debe(
+        perfil.arranque is None
+        or (isinstance(perfil.arranque, list) and all(isinstance(a, str) for a in perfil.arranque)),
+        "arranque debe ser una lista de textos.",
+    )
+    if perfil.base_url:
+        validar_url(perfil.base_url, f"perfil '{nombre}'")
+    _validar_arranque(nombre, perfil)
+    return perfil
+
+
+def _cargar_secretos(ruta: Path) -> dict[str, str]:
+    """Lee secrets.toml SOLO del directorio de configuración del usuario, nunca de junto a un
+    --config arbitrario (que podría estar dentro de un repositorio)."""
+    if not ruta.exists():
+        return {}
+    if sys.platform != "win32":
+        modo = ruta.stat().st_mode
+        if modo & (stat.S_IRWXG | stat.S_IRWXO):
+            raise ErrorConfig(f"{ruta} es accesible por otros usuarios; no se usará. Corrígelo con: chmod 600 {ruta}")
+    try:
+        datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ErrorConfig(f"{ruta} no es TOML válido: {e}") from None
+    return {k: v for k, v in datos.items() if isinstance(v, str)}
+
+
+def cargar(ruta: Path | None = None) -> Config:
+    """Carga la configuración. Si el archivo no existe devuelve una Config vacía con un aviso."""
+    ruta = ruta or ruta_config()
+    if not ruta.exists():
+        return Config(
+            ruta=ruta,
+            perfiles={},
+            avisos=[f"No existe {ruta}. Crea ese archivo con tus perfiles de proveedor, por ejemplo:\n{EJEMPLO}"],
+        )
+    try:
+        datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
+        raise ErrorConfig(f"{ruta} no es TOML válido: {e}") from None
+
+    desconocidas = set(datos) - {"modelo_por_defecto", "permisos", "proveedores"}
+    if desconocidas:
+        raise ErrorConfig(f"{ruta}: claves desconocidas {sorted(desconocidas)}.")
+    proveedores = datos.get("proveedores", {})
+    if not isinstance(proveedores, dict):
+        raise ErrorConfig(f"{ruta}: [proveedores] debe ser una tabla.")
+    perfiles = {n: _perfil_desde(n, d) for n, d in proveedores.items()}
+
+    permisos = datos.get("permisos", "preguntar")
+    if permisos not in MODOS_PERMISOS:
+        raise ErrorConfig(f"{ruta}: permisos debe ser uno de {MODOS_PERMISOS}.")
+
+    config = Config(
+        ruta=ruta, perfiles=perfiles, permisos=permisos, secretos=_cargar_secretos(dir_config() / "secrets.toml")
+    )
+    defecto = datos.get("modelo_por_defecto")
+    if defecto is None:
+        config.avisos.append("No hay modelo_por_defecto: elige uno con /model perfil:modelo.")
+    else:
+        try:
+            separar_modelo(defecto, perfiles)
+            config.modelo_por_defecto = defecto
+        except ErrorConfig as e:
+            config.avisos.append(f"modelo_por_defecto no es válido ({e}). Elige uno con /model.")
+    if not perfiles:
+        config.avisos.append(f"{ruta} no define ningún perfil en [proveedores].")
+    return config
+
+
+def separar_modelo(texto: str, perfiles: Mapping[str, Perfil]) -> tuple[str, str]:
+    """Convierte 'perfil:modelo' en (perfil, modelo). El modelo puede contener ':' (p. ej. qwen2.5-coder:7b)."""
+    perfil, sep, modelo = texto.partition(":")
+    if not sep or not perfil or not modelo:
+        raise ErrorConfig(f"'{texto}' no tiene la forma perfil:modelo.")
+    if perfil not in perfiles:
+        raise ErrorConfig(f"no existe el perfil '{perfil}'. Perfiles: {', '.join(sorted(perfiles)) or 'ninguno'}.")
+    return perfil, modelo

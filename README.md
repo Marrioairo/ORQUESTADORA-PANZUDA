@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F0: decisiones y spec.** Todavía no hay código.
+**Fase F1: proveedores de modelos y chat en streaming.** Ya puedes conversar con cualquier proveedor configurado. El agente con herramientas llega en F2.
 
 | Fase | Contenido |
 |---|---|
@@ -23,8 +23,58 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
-- [`docs/designs/2026-12-16-mision-harness-consola.json`](docs/designs/2026-12-16-mision-harness-consola.json): misión, requisitos, ruta y decisiones abiertas (D2–D6).
+- [`docs/designs/2026-12-16-mision-harness-consola.json`](docs/designs/2026-12-16-mision-harness-consola.json): misión, requisitos, ruta y decisiones D1–D8.
+- [`docs/designs/2026-12-16-harness-consola.md`](docs/designs/2026-12-16-harness-consola.md): spec aprobada (arquitectura, seguridad, pruebas y criterios de aceptación).
 - [`AGENTS.md`](AGENTS.md): instrucciones y protocolo obligatorio (Spec-First + Elephant-Goldfish) para cualquier agente que trabaje aquí.
 
-## Cómo empezar
-Abre una sesión de Claude en esta carpeta y pídele que lea la misión y responda contigo las decisiones D2–D6. Con ellas se escribe la spec de F0.
+## Instalación
+Requiere Python 3.11 o superior.
+
+```powershell
+git clone https://github.com/Marrioairo/ORQUESTADORA-PANZUDA
+cd ORQUESTADORA-PANZUDA
+python -m venv .venv
+.venv\Scripts\Activate.ps1        # Linux: source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+## Configuración
+Copia [`config.ejemplo.toml`](config.ejemplo.toml) a tu carpeta de usuario y deja solo los perfiles que uses:
+- Windows: `%APPDATA%\panzuda\config.toml`
+- Linux: `~/.config/panzuda/config.toml`
+
+Las claves **nunca** van en ese archivo. `clave_env` es el *nombre* de una variable de entorno:
+
+```powershell
+$env:DEEPSEEK_API_KEY = "..."      # o setx DEEPSEEK_API_KEY "..." para que persista
+```
+
+Reglas de seguridad:
+- Una clave solo se envía por HTTPS, o por HTTP a `127.0.0.1` o `localhost`.
+- Un Ollama de tu red local por `http://` se puede usar, pero sin clave.
+
+## Uso
+```
+panzuda                                  # usa modelo_por_defecto
+panzuda --model kaggle:qwen2.5-coder:7b
+```
+
+| Comando | Qué hace |
+|---|---|
+| `/model` | Lista los perfiles y sus modelos. |
+| `/model kaggle` | Pregunta al servidor qué modelos tiene. No gasta tokens. |
+| `/model deepseek:deepseek-chat` | Cambia de modelo sin perder la conversación. |
+| `/proveedor url kaggle https://xxxx.trycloudflare.com/v1` | Fija la URL del túnel de Kaggle o Colab, que cambia en cada sesión. |
+| `/ayuda`, `/salir` | Ayuda y salida. |
+
+En el prompt:
+- **Ctrl+C** cancela la respuesta en curso sin cerrar la sesión.
+- **Alt+Enter** inserta un salto de línea.
+- **Ctrl+D** sale.
+
+## Desarrollo
+```
+pytest -q
+ruff check . && ruff format --check .
+```
+Sigue el protocolo de [`AGENTS.md`](AGENTS.md): Spec-First, revisión Goldfish y QA gates.
