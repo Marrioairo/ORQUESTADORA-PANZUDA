@@ -6,7 +6,14 @@
 # secrets.toml, junto a config.toml (en Linux, con chmod 600).
 
 modelo_por_defecto = "deepseek:deepseek-chat"
-permisos = "preguntar"
+permisos = "preguntar"   # solo_lectura | preguntar | automatico (también --permisos y /permisos)
+
+# Reglas (opcionales). denegar siempre gana. Una regla permitir de comando solo se aplica a comandos
+# simples: sin ; & | < > $ ` " ( % ^ ni saltos de línea. Proyecto: .panzuda/permisos.toml (solo denegar).
+permitir = ["ejecutar_comando(git status*)", "ejecutar_comando(git diff*)", "ejecutar_comando(python -m pytest*)"]
+denegar = ["ejecutar_comando(*curl*)"]
+# Variables que tampoco llegan a ejecutar_comando (se suman a *_KEY, *_TOKEN, *SECRET*, *_PASSWORD…).
+entorno_excluir = []
 
 [proveedores.deepseek]
 tipo = "openai"

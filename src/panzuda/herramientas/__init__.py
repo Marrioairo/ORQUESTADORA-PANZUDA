@@ -18,6 +18,10 @@ class ErrorHerramienta(Exception):
 @dataclass
 class Contexto:
     confinamiento: Confinamiento
+    # Variables de entorno que nunca llegan a ejecutar_comando: nombres exactos (clave_env y
+    # base_url_env de todos los perfiles) y patrones fnmatch (entorno_excluir). Sin distinguir mayúsculas.
+    entorno_nombres: frozenset[str] = frozenset()
+    entorno_patrones: tuple[str, ...] = ()
 
 
 @dataclass
@@ -30,6 +34,10 @@ class Herramienta:
     # Rutas (relativas o absolutas, tal como las pide el modelo) que la herramienta va a leer o
     # escribir; la política de permisos las usa para detectar archivos sensibles.
     rutas_objetivo: Callable[[dict[str, Any]], list[str]] = field(default=lambda _a: [])
+    # Comando completo que se ejecutará (solo herramientas de ejecución), para las reglas de comandos.
+    comando: Callable[[dict[str, Any]], str | None] = field(default=lambda _a: None)
+    # Lo que se muestra al pedir confirmación: diff, contenido o comando (spec §6.3).
+    vista_previa: Callable[[dict[str, Any], Contexto], str] | None = None
 
     def esquema(self) -> dict[str, Any]:
         return {"nombre": self.nombre, "descripcion": self.descripcion, "parametros": self.parametros}
@@ -52,6 +60,9 @@ class Registro:
     def todas(self) -> list[Herramienta]:
         return list(self._h.values())
 
+    def filtrar(self, categorias: tuple[str, ...]) -> Registro:
+        return Registro([h for h in self._h.values() if h.categoria in categorias])
+
     def esquemas(self) -> list[dict[str, Any]]:
         return [h.esquema() for h in self._h.values()]
 
@@ -60,3 +71,13 @@ def registro_lectura() -> Registro:
     from panzuda.herramientas.lectura import BUSCAR, LEER_ARCHIVO, LISTAR
 
     return Registro([LEER_ARCHIVO, LISTAR, BUSCAR])
+
+
+def registro_completo() -> Registro:
+    from panzuda.herramientas.ejecucion import EJECUTAR_COMANDO
+    from panzuda.herramientas.escritura import EDITAR, ESCRIBIR_ARCHIVO
+
+    registro = registro_lectura()
+    for h in (EDITAR, ESCRIBIR_ARCHIVO, EJECUTAR_COMANDO):
+        registro.agregar(h)
+    return registro

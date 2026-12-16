@@ -96,6 +96,16 @@ class Config:
     permisos: str = "preguntar"
     secretos: dict[str, str] = field(default_factory=dict)
     avisos: list[str] = field(default_factory=list)
+    permitir: list[str] = field(default_factory=list)
+    denegar: list[str] = field(default_factory=list)
+    entorno_excluir: list[str] = field(default_factory=list)  # se suma a la lista por defecto
+
+    def variables_protegidas(self) -> frozenset[str]:
+        """clave_env y base_url_env de todos los perfiles: nunca llegan a ejecutar_comando (spec §5)."""
+        nombres = set()
+        for perfil in self.perfiles.values():
+            nombres.update(n for n in (perfil.clave_env, perfil.base_url_env) if n)
+        return frozenset(nombres)
 
     def clave(self, perfil: Perfil, entorno: Mapping[str, str] | None = None) -> str | None:
         """Valor de la clave del perfil: variable de entorno o secrets.toml. ``None`` si no usa clave.
@@ -220,7 +230,8 @@ def cargar(ruta: Path | None = None) -> Config:
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise ErrorConfig(f"{ruta} no es TOML válido: {e}") from None
 
-    desconocidas = set(datos) - {"modelo_por_defecto", "permisos", "proveedores"}
+    conocidas = {"modelo_por_defecto", "permisos", "proveedores", "permitir", "denegar", "entorno_excluir"}
+    desconocidas = set(datos) - conocidas
     if desconocidas:
         raise ErrorConfig(f"{ruta}: claves desconocidas {sorted(desconocidas)}.")
     proveedores = datos.get("proveedores", {})
@@ -232,8 +243,27 @@ def cargar(ruta: Path | None = None) -> Config:
     if permisos not in MODOS_PERMISOS:
         raise ErrorConfig(f"{ruta}: permisos debe ser uno de {MODOS_PERMISOS}.")
 
+    listas: dict[str, list[str]] = {}
+    for clave in ("permitir", "denegar", "entorno_excluir"):
+        valor = datos.get(clave, [])
+        if not isinstance(valor, list) or not all(isinstance(x, str) and x.strip() for x in valor):
+            raise ErrorConfig(f"{ruta}: '{clave}' debe ser una lista de textos no vacíos.")
+        listas[clave] = valor
+    from panzuda.permisos import ErrorReglas, parsear_reglas
+
+    try:
+        parsear_reglas(listas["permitir"] + listas["denegar"])
+    except ErrorReglas as e:
+        raise ErrorConfig(f"{ruta}: {e}.") from None
+
     config = Config(
-        ruta=ruta, perfiles=perfiles, permisos=permisos, secretos=_cargar_secretos(dir_config() / "secrets.toml")
+        ruta=ruta,
+        perfiles=perfiles,
+        permisos=permisos,
+        secretos=_cargar_secretos(dir_config() / "secrets.toml"),
+        permitir=listas["permitir"],
+        denegar=listas["denegar"],
+        entorno_excluir=listas["entorno_excluir"],
     )
     defecto = datos.get("modelo_por_defecto")
     if defecto is None:

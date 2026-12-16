@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F2: agente con herramientas de solo lectura.** El modelo puede leer, listar y buscar archivos del directorio donde arrancas `panzuda`, nunca fuera de él. La edición y la ejecución de comandos llegan en F3.
+**Fase F3: edición y ejecución con permisos.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las sesiones guardadas y el modo `-p` llegan en F4.
 
 | Fase | Contenido |
 |---|---|
@@ -65,10 +65,21 @@ panzuda --model kaggle:qwen2.5-coder:7b
 | `/model kaggle` | Pregunta al servidor qué modelos tiene. No gasta tokens. |
 | `/model deepseek:deepseek-chat` | Cambia de modelo sin perder la conversación. |
 | `/proveedor url kaggle https://xxxx.trycloudflare.com/v1` | Fija la URL del túnel de Kaggle o Colab, que cambia en cada sesión. |
+| `/proveedor arrancar bonsai` | Arranca el servidor local del perfil (su `arranque`, por ejemplo llama-server). Se detiene al salir. |
 | `/tools` | Herramientas disponibles, modo de permisos y directorio de trabajo. |
+| `/permisos` | Muestra el modo y las reglas. `/permisos solo_lectura\|preguntar\|automatico` lo cambia. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
 
-Leer un archivo con secretos (`.env`, `*.key`, `*.pem`, `id_rsa`…) siempre pide permiso: `s` para permitir, `n <motivo>` para denegar y explicarle el motivo al modelo.
+### Permisos
+- **Por defecto (`preguntar`):** leer es libre; `editar`, `escribir_archivo` y `ejecutar_comando` piden permiso y muestran el diff o el comando. Respuestas:
+  - `s`: sí.
+  - `n <motivo>`: no, y el motivo se le explica al modelo.
+  - `t`: permite **exactamente** ese comando o esa ruta durante la sesión.
+- **Archivos con secretos** (`.env`, `*.key`, `*.pem`, `id_rsa`…): leerlos siempre pide permiso, en cualquier modo.
+- **Escritura siempre denegada** en `.env*`, `.git/` y `.panzuda/`.
+- **Reglas `permitir`/`denegar`:** en `config.toml` (ver `config.ejemplo.toml`). Un proyecto puede añadir restricciones en `.panzuda/permisos.toml`, con `denegar = [...]`.
+- **`--permisos solo_lectura`** al arrancar, para trabajar sin riesgo.
+- **`ejecutar_comando`** no recibe tus claves: se quitan del entorno las variables de los perfiles y las que acaban en `_KEY`, `_TOKEN`, etc.
 
 En el prompt:
 - **Ctrl+C** cancela la respuesta en curso sin cerrar la sesión.
