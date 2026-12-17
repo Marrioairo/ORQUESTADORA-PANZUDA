@@ -394,3 +394,25 @@ Veredicto: sin Blocker ni Major. Resoluciones:
 | m6 | La prueba no comprobaba la serialización de las confirmaciones | Prueba nueva con un detector de solapamiento y dos agentes externos |
 | m7 | `ejecutar_comando` lanza `powershell.exe` por nombre en Windows (anterior a F5.5) | Fuera de alcance: tarea aparte |
 | Nits | `C:x.exe` y rutas UNC; mensaje cuando se salta un programa del proyecto; `cwd` inexistente; la vista previa ignoraba su argumento | Se rechazan `:` en nombres desnudos y las rutas UNC; el error explica qué entrada se saltó y por qué; el mensaje menciona el directorio de trabajo; la vista previa usa el brief de sus argumentos |
+
+## 6.3 Decodificación de la salida (CI de Windows)
+
+**Causa.** En la CI de Windows, `test_agente_externo_que_falla` recibía `rompi\ufffd`: el Python hijo escribe su stderr en cp1252 (codificación local) y panzuda decodificaba siempre en UTF-8.
+
+**Diseño.** `decodificar(datos, alternativa, cortado_inicio, cortado_fin)` en `ejecucion.py`:
+1. Si los bytes son UTF-8 válido, se decodifican en UTF-8. Se tolera un carácter cortado solo en el borde donde `_Salida` recortó la salida: el final de la cabeza y el principio de la cola. Sin recorte no hay tolerancia.
+2. Si no son UTF-8 válido pero contienen algún carácter UTF-8 multibyte válido, se trata como UTF-8 con bytes sueltos: se reemplazan solo esos bytes (`errors="replace"`), sin convertir todo el texto en mojibake.
+3. En otro caso se usa la codificación local, `locale.getpreferredencoding(False)`. Si falla, UTF-8 con `errors="replace"`.
+
+**Límites aceptados.**
+- En Windows, la codificación local es la página ANSI (cp1252). Las herramientas nativas de consola que escriben en la página OEM (cp850/cp437) pueden salir con mojibake donde antes salía `\ufffd`. `ejecutar_comando` no se ve afectado, porque PowerShell fuerza UTF-8. Afecta a las herramientas CLI y a los agentes externos lanzados directamente. No se fuerza `PYTHONIOENCODING` en el entorno del hijo, para no alterar el programa del usuario.
+- En Linux el locale es UTF-8 (incluso con `LC_ALL=C` desde Python 3.7), así que el comportamiento no cambia.
+
+**Pruebas.** `test_salida_no_utf8_usa_la_codificacion_local`, `test_salida_utf8_no_cambia_y_los_bordes_cortados_no_activan_la_alternativa`, `test_texto_cp1252_sin_bordes_cortados_no_se_toma_por_utf8`, `test_salida_utf8_con_un_byte_invalido_no_se_convierte_en_mojibake` y `test_salida_recortada_usa_la_codificacion_local`. Esta última simula cp1252 con `monkeypatch` sobre `_Salida`, y se verificó por mutación quitando los indicadores de borde.
+
+**Goldfish de la diff.** Veredicto: aprobado con cambios menores, sin Blocker ni Major. Resueltos:
+- Minor 1: bordes tolerados solo donde hubo recorte.
+- Minor 2: la salida mixta no se convierte en mojibake.
+- Minor 3: specs actualizadas.
+- Nit 1: ANSI frente a OEM, documentado arriba.
+- Nit 2: prueba de integración de `_Salida`.

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import errno
+import locale
 import os
 import signal
 import subprocess
@@ -128,6 +130,39 @@ def matar_arbol(proc: asyncio.subprocess.Process) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+def _es_utf8(datos: bytes, *, cortado_inicio: bool = False, cortado_fin: bool = False) -> bool:
+    """UTF-8 válido, tolerando un carácter cortado solo en los bordes donde se recortó la salida."""
+    inicio = 0
+    if cortado_inicio:
+        while inicio < min(3, len(datos)) and 0x80 <= datos[inicio] <= 0xBF:
+            inicio += 1  # bytes de continuación: el carácter empezó antes del corte
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(datos[inicio:], final=not cortado_fin)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def decodificar(
+    datos: bytes, alternativa: str | None = None, *, cortado_inicio: bool = False, cortado_fin: bool = False
+) -> str:
+    """UTF-8; si no lo es, la codificación ``alternativa`` (la local: cp1252 en muchos Windows).
+
+    En Windows, muchos programas (Python incluido) escriben en un tubo con la codificación local.
+    Si la salida ya contiene caracteres UTF-8 multibyte válidos, es UTF-8 con algún byte suelto:
+    se reemplaza ese byte en lugar de convertir todo el texto en mojibake.
+    """
+    utf8 = datos.decode("utf-8", errors="replace")
+    if not alternativa or _es_utf8(datos, cortado_inicio=cortado_inicio, cortado_fin=cortado_fin):
+        return utf8
+    if any(c > "\x7f" and c != "\ufffd" for c in utf8):
+        return utf8
+    try:
+        return datos.decode(alternativa)
+    except (UnicodeDecodeError, LookupError):
+        return utf8
+
+
 class _Salida:
     """Acumula la salida conservando cabeza y cola, sin límite de memoria."""
 
@@ -148,12 +183,15 @@ class _Salida:
             del self.cola[:exceso]
 
     def texto(self) -> str:
-        def dec(b: bytes) -> str:
-            return b.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        alternativa = locale.getpreferredencoding(False)
+
+        def dec(b: bytes, inicio: bool = False, fin: bool = False) -> str:
+            texto = decodificar(b, alternativa, cortado_inicio=inicio, cortado_fin=fin)
+            return texto.replace("\r\n", "\n")
 
         if self.omitidos:
             aviso = f"\n[… omitidos {self.omitidos} bytes de salida …]\n"
-            return dec(bytes(self.cabeza)) + aviso + dec(bytes(self.cola))
+            return dec(bytes(self.cabeza), fin=True) + aviso + dec(bytes(self.cola), inicio=True)
         return dec(bytes(self.cabeza + self.cola))
 
 

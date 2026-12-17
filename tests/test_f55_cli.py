@@ -934,3 +934,58 @@ async def test_tools_y_agentes_muestran_cli_y_externo(tmp_path: Path, programas:
     texto_ = salida.getvalue()
     assert "escaneo" in texto_ and "(ejecucion, cli)" in texto_
     assert "recon" in texto_ and "externo" in texto_
+
+
+# --- Decodificación de la salida (CI de Windows, PR #8) -----------------------------------------
+
+
+def test_salida_no_utf8_usa_la_codificacion_local() -> None:
+    # En Windows, un programa de Python escribe en un tubo con la codificación local (cp1252).
+    from panzuda.herramientas.ejecucion import decodificar
+
+    assert decodificar("se rompió el escáner".encode("cp1252"), "cp1252") == "se rompió el escáner"
+
+
+def test_salida_utf8_no_cambia_y_los_bordes_cortados_no_activan_la_alternativa() -> None:
+    from panzuda.herramientas.ejecucion import decodificar
+
+    assert decodificar("rompió".encode(), "cp1252") == "rompió"
+    # Cabeza y cola de una salida recortada pueden cortar un carácter por la mitad: sigue siendo UTF-8.
+    cortado = "ñandú".encode()
+    assert decodificar(cortado[1:], "cp1252") == "\ufffdandú"
+    assert decodificar(cortado[:-1], "cp1252") == "ñand\ufffd"
+    assert decodificar(b"a\xffb", "no-existe") == "a\ufffdb"  # sin alternativa válida, se reemplaza
+
+
+def test_texto_cp1252_sin_bordes_cortados_no_se_toma_por_utf8() -> None:
+    # Sin recorte no hay caracteres cortados: un 0xE9 final o un 0xA1 inicial no son UTF-8.
+    from panzuda.herramientas.ejecucion import decodificar
+
+    assert decodificar("café".encode("cp1252"), "cp1252") == "café"
+    assert decodificar("¡Hola!".encode("cp1252"), "cp1252") == "¡Hola!"
+
+
+def test_salida_utf8_con_un_byte_invalido_no_se_convierte_en_mojibake() -> None:
+    from panzuda.herramientas.ejecucion import decodificar
+
+    mezcla = "acción válida\n".encode() + b"\xff\n"
+    assert decodificar(mezcla, "cp1252") == "acción válida\n\ufffd\n"
+
+
+def test_salida_recortada_usa_la_codificacion_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    import locale
+
+    from panzuda.herramientas import ejecucion
+
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda _=True: "cp1252")
+    s = ejecucion._Salida()
+    s.agregar("rompió\n".encode("cp1252"))
+    assert s.texto() == "rompió\n"
+
+    # Recorte: la cabeza termina a mitad de "ñ" y la cola empieza a mitad de "ü". Ambos siguen siendo UTF-8.
+    s = ejecucion._Salida()
+    s.agregar(b"a" * (ejecucion.CABEZA - 1) + "ñ".encode() + b"y" * 10 + "ü".encode() + b"x" * (ejecucion.COLA - 1))
+    cabeza, aviso, cola = s.texto().split("\n")[0], s.omitidos, s.texto().split("\n")[-1]
+    assert aviso > 0
+    assert cabeza == "a" * (ejecucion.CABEZA - 1) + "\ufffd"
+    assert cola == "\ufffd" + "x" * (ejecucion.COLA - 1)
