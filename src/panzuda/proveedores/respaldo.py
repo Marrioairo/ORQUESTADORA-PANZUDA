@@ -75,6 +75,12 @@ class ProveedorConRespaldo:
     async def listar_modelos(self) -> list[str]:
         return await self.activo.proveedor.listar_modelos()
 
+    def fijar_activo(self, etiqueta: str) -> None:
+        """El usuario eligió este modelo (/model): pasa a ser el activo sin avisar a ``al_cambiar``."""
+        etiquetas = [e.etiqueta for e in self._eslabones]
+        if etiqueta in etiquetas:
+            self._activo = etiquetas.index(etiqueta)
+
     def _candidatos(self) -> list[int]:
         """El activo y después el resto en orden circular, solo con su mismo modo de herramientas."""
         total = len(self._eslabones)
@@ -126,9 +132,9 @@ class ProveedorConRespaldo:
             inicio = ahora if inicio is None else inicio
             espera = min(ESPERA_INICIAL_S * 2**intento, ESPERA_TOPE_S)
             quedan = any(i not in descartados for i in self._candidatos())
-            if ultimo is not None and quedan and (ahora - inicio) + espera <= self._espera_max_s:
+            if ultimo_pasajero is not None and quedan and (ahora - inicio) + espera <= self._espera_max_s:
                 intento += 1
-                yield EsperaProveedor(espera, intento, ultimo)
+                yield EsperaProveedor(espera, intento, ultimo_pasajero)  # el motivo por el que se espera
                 await self._dormir(espera)
                 esperado += espera
                 continue

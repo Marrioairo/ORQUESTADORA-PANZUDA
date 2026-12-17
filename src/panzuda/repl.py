@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TypeVar
@@ -87,6 +88,7 @@ AVISO_AUTOMATICO = (
 class Estado:
     # Espera entre vueltas del respaldo (F4.6 §2.3); las pruebas la sustituyen para no esperar de verdad.
     dormir: Callable[[float], Awaitable[None]] = staticmethod(asyncio.sleep)
+    reloj: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
         self,
@@ -259,10 +261,13 @@ class Estado:
                 [self._eslabon(e) for e in etiquetas],
                 espera_max_s=espera,
                 dormir=lambda segundos: self.dormir(segundos),
+                reloj=lambda: self.reloj(),
                 activo=self.etiqueta,
             )
             self._cadena.al_cambiar = self._cambiar_por_respaldo
             self._clave_cadena = clave
+        elif self._cadena.etiqueta_activa != self.etiqueta:
+            self._cadena.fijar_activo(self.etiqueta)  # /model tras un salto: manda la elección del usuario
         return self._cadena
 
     def _eslabon(self, etiqueta: str) -> Eslabon:

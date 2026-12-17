@@ -1,7 +1,7 @@
 # Spec F4.6: cadena con todos los proveedores y espera cuando fallan todos
 
 - **Fecha:** 2026-12-16
-- **Estado:** revisión 2, con los hallazgos de la revisión Goldfish de la spec (§5).
+- **Estado:** revisión 3, con las revisiones Goldfish de la spec (§5) y de la diff (§6).
 - **Base:** F4.5 (`claude/f45-claude-respaldo`, PR #5).
 - **Petición del usuario:** "nos debe dejar agregar los proveedores que queramos para que las acciones o tareas nunca se interrumpan". Eligió dos cambios: **cadena con todos** y **esperar si todos fallan**.
 - **Método:** TDD, código limpio, QA-01 a QA-05 y revisiones Goldfish de la spec y de la diff.
@@ -104,3 +104,12 @@ espera_respaldo_max_s = 1800
 | m7 | Minor | Espera tras un paso con herramientas y Ctrl+C. | Prueba: se conserva el paso 1 y el `user` no se duplica. |
 | m8 | Minor | Uso de intentos descartados. | Declarado (§2.3). |
 | Nits | Nit | Orden circular, principal duplicado, perfiles sin clave. | Redactados; los perfiles sin clave fallan como permanentes y no se repiten. |
+
+## 6. Revisión Goldfish de la diff (sobre `a65dd20`)
+| # | Severidad | Hallazgo | Resolución |
+|---|---|---|---|
+| M1 | Major | Tras un salto, `/model <principal>` no cambiaba la clave de la cadena: la etiqueta decía A y respondía B. | `proveedor_turno` sincroniza el activo con la etiqueta (`fijar_activo`, sin `al_cambiar`). Prueba con turno real. |
+| m1 | Minor | El aviso de espera citaba el último error aunque fuera permanente. | Cita el último error pasajero (el motivo de la espera). Prueba. |
+| m2 | Minor | El tope empezaba al acabar la primera vuelta. | Se documenta (opción propuesta por el revisor): el tope cuenta desde el final de la primera vuelta fallida y se comprueba antes de cada espera, así que la primera y la última vuelta pueden excederlo en sus timeouts; `--timeout` de `-p` sigue cortando. Medirlo desde el primer fallo cambiaba el número de lecturas del reloj que fija una prueba ya commiteada (QA-02). |
+| m3 | Minor | `Estado` no inyectaba el reloj. | `Estado.reloj` (atributo de clase); las pruebas lo sustituyen por el reloj simulado. |
+| n1–n3 | Nit | `staticmethod` en el atributo de clase; texto parcial ya pintado antes de un salto o una espera (heredado de F4.5); tipo de `segundos`. | Sin cambios; el texto pintado se documenta como conocido. |

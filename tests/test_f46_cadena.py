@@ -173,6 +173,7 @@ def estado_para(raiz: Path, proveedores: dict[str, ProveedorSimulado], respaldo:
         raiz=raiz,
     )
     estado.dormir = Dormir()
+    estado.reloj = estado.dormir.reloj  # reloj simulado: un guion pasajero sin fin no cuelga la prueba
     estado.elegir_modelo("a:m")
     return estado, salida
 
@@ -312,3 +313,23 @@ def test_p_avisa_de_la_espera_en_stderr(tmp_path: Path, monkeypatch: pytest.Monk
     assert main(["--config", str(config), "-p", "tarea"]) == 0
     salida = capsys.readouterr()
     assert salida.out == "ok\n" and "fallaron todos los modelos" in salida.err
+
+
+# --- Hallazgos de la revisión Goldfish de la diff ------------------------------------------
+
+
+async def test_model_al_principal_tras_un_salto_vuelve_de_verdad(tmp_path: Path) -> None:
+    a = ProveedorSimulado([[SIN_SALDO], [TextoDelta("A2"), Fin("stop")]])
+    b = ProveedorSimulado([[TextoDelta("B1"), Fin("stop")]])
+    estado, _ = estado_para(tmp_path, {"a": a, "b": b}, ["b:m"])
+    await turno(estado, "uno")
+    assert estado.etiqueta == "b:m"
+    estado.elegir_modelo("a:m")
+    resultado = await turno(estado, "dos")
+    assert resultado.texto == "A2" and estado.etiqueta == "a:m" and len(a.peticiones) == 2
+
+
+async def test_el_aviso_de_espera_cita_el_error_pasajero() -> None:
+    p = cadena(ProveedorSimulado([[LIMITE], [TextoDelta("ok"), Fin("stop")]]), ProveedorSimulado([[SIN_SALDO]]))
+    esperas = [e for e in await recoger(p) if isinstance(e, EsperaProveedor)]
+    assert len(esperas) == 1 and esperas[0].error.tipo == "limite"
