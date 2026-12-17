@@ -120,3 +120,15 @@ Veredicto: sin Blocker ni Major. Los cambios siguientes **prevalecen sobre §2 y
 | Nit 3 | La prueba 3 dependía de dónde esté `bash` | Comprueba que la ruta es absoluta y que está fuera de la raíz |
 | Nit 4 | `validar_programa` lanza `ErrorPlantilla` | Se envuelve en `ErrorConfig` en `/proveedor arrancar` |
 | Nit 5 | `CreateProcess` busca en el directorio actual **del padre** | Precisado: las pruebas de Windows hacen `chdir` en el proceso de pytest |
+
+## 6. Revisión Goldfish de la diff
+
+Veredicto: sin Blocker ni Major. La revisión confirma que los cinco sitios ejecutan la ruta segura y que ninguna prueba existente cambió.
+
+| Id | Hallazgo | Resolución |
+|---|---|---|
+| Minor 1 | Ninguna prueba detectaría que `matar_arbol` o `detener_arrancados` vuelvan a lanzar `taskkill` por nombre | Prueba multiplataforma: simula Windows con `monkeypatch` y espía `subprocess.run`. Verificada por mutación |
+| Nit 1 | El CHANGELOG no cubría `/proveedor arrancar` con una raíz amplia | Añadido |
+| Nit 2 | La validación del arranque iba después de crear el directorio del registro | Movida antes |
+| Nit 3 | `SystemRoot` con `..` | Sin cambio: la variable la controla el usuario, no el modelo (documentado en el docstring) |
+| Nit 4 | La prueba 6 no distingue entre la guarda y el resolvedor | Anotado: prueba el resultado (no se ejecuta el `rg` plantado), no el mecanismo |

@@ -193,3 +193,33 @@ async def test_arranque_con_ruta_relativa_da_error(
     await comando(estado, "/proveedor arrancar bonsai")
     assert "bonsai" not in estado.arrancados
     assert "ruta absoluta" in salida.getvalue()
+
+
+# --- Quién lanza taskkill (revisión Goldfish de la diff, Minor 1) ------------------------------------
+
+
+class _ProcesoFalso:
+    pid = 123
+    returncode = None
+
+    def poll(self):
+        return None
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        pass
+
+
+def test_matar_arbol_y_detener_arrancados_usan_taskkill_de_system32(monkeypatch: pytest.MonkeyPatch) -> None:
+    from panzuda.herramientas import ejecucion
+    from panzuda.repl import detener_arrancados
+
+    lanzados: list[list[str]] = []
+    monkeypatch.setattr(ejecucion, "ES_WINDOWS", True)  # detener_arrancados lo importa al llamarse
+    monkeypatch.setattr(ejecucion.subprocess, "run", lambda argv, **_k: lanzados.append(argv))
+    ejecucion.matar_arbol(_ProcesoFalso())  # type: ignore[arg-type]
+    estado = type("E", (), {"arrancados": {"bonsai": _ProcesoFalso()}})()
+    detener_arrancados(estado)  # type: ignore[arg-type]
+    assert [argv[0] for argv in lanzados] == [ruta_sistema("taskkill.exe")] * 2

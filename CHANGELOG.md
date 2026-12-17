@@ -2,6 +2,20 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.8.1] - 2026-12-17 · Programas del sistema por ruta absoluta
+
+### Seguridad
+- Ningún programa que panzuda lanza por su cuenta puede sustituirse por un ejecutable plantado en el proyecto, ni en Windows (que busca primero en el directorio actual) ni en Linux con un `PATH` que tenga entradas vacías o relativas. Afecta a:
+  - `buscar` (`rg`), que es de lectura y no pide confirmación;
+  - el shell de `ejecutar_comando` (`powershell.exe` y `bash`);
+  - `taskkill`, al cancelar o al salir;
+  - `/proveedor arrancar`.
+- PowerShell y `taskkill` se lanzan desde `%SystemRoot%\System32`. `rg`, `bash` y el programa de `arranque` se buscan solo en directorios absolutos del `PATH` y fuera del proyecto.
+
+### Cambiado
+- `buscar` usa el motor de Python (más lento) si el único `rg` disponible está dentro del directorio de trabajo, por ejemplo al arrancar panzuda en tu carpeta personal.
+- `/proveedor arrancar` rechaza un `arranque` con una ruta relativa o un `.bat`/`.cmd`, o cuyo programa solo esté dentro del directorio de trabajo, y explica por qué. Si arrancas panzuda en una carpeta amplia (tu carpeta personal o `/`), los programas que haya dentro de ella, como `~/.local/bin/llama-server`, también se rechazan: arráncalo en el proyecto.
+
 ## [0.8.0] - 2026-12-17 · F5.5: agentes externos y herramientas CLI
 
 ### Añadido
