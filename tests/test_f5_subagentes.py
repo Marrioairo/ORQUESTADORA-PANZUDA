@@ -16,6 +16,7 @@ from rich.console import Console
 
 from panzuda.config import Config, ErrorConfig, Perfil, cargar
 from panzuda.conversacion import EjecucionHerramienta
+from panzuda.herramientas import ErrorHerramienta
 from panzuda.mensajes import ErrorProveedor, Fin, LlamadaHerramienta, TextoDelta, Uso
 from panzuda.proveedores.simulado import Colgar, ProveedorSimulado
 from panzuda.repl import Estado, Pintor, comando, turno
@@ -137,7 +138,11 @@ async def test_spec_implementacion_y_revision_con_tres_modelos(tmp_path: Path) -
     resultado = await turno(estado, "Haz la función suma con spec, implementación y revisión")
     assert resultado is not None and resultado.ok and resultado.texto == "hecho"
     assert (tmp_path / "suma.py").read_text(encoding="utf-8") == codigo
-    for sub, rol, brief in ((p, "planificador", "spec de suma"), (t, "trabajador", "suma.py"), (r, "revisor", "Revisa")):
+    for sub, rol, brief in (
+        (p, "planificador", "spec de suma"),
+        (t, "trabajador", "suma.py"),
+        (r, "revisor", "Revisa"),
+    ):
         mensajes = sub.peticiones[0][0]
         assert [m.rol for m in mensajes] == ["system", "user"]  # contexto limpio
         assert brief in mensajes[1].contenido
@@ -169,31 +174,50 @@ async def test_revisor_solo_lee_y_nadie_recibe_delegar(tmp_path: Path) -> None:
     assert "delegar" in nombres_herramientas(a.peticiones[0])
 
 
-async def test_en_solo_lectura_el_trabajador_solo_lee_y_un_rol_que_solo_escribe_falla(tmp_path: Path) -> None:
-    a = ProveedorSimulado([[delegar("1", "trabajador", "haz")], [delegar("2", "escritor", "escribe")], texto("ok")])
+async def test_en_solo_lectura_no_se_ofrece_delegar(tmp_path: Path) -> None:
+    a = ProveedorSimulado([[delegar("1", "revisor", "revisa")], texto("ok")])
+    r = ProveedorSimulado([])
+    estado, _ = estado_f5(tmp_path, {"a": a, "r": r}, permisos="solo_lectura", agentes={"revisor": {"modelo": "r:m"}})
+    await turno(estado, "tarea")
+    assert nombres_herramientas(a.peticiones[0]) == LECTURA
+    assert r.peticiones == []
+    assert "desconocida" in resultados_tool(a)[0]
+
+
+async def test_el_delegador_reduce_a_lectura_en_solo_lectura(tmp_path: Path) -> None:
+    # Defensa adicional (§2.4, paso 2): por si el modo cambia con la herramienta ya ofrecida.
     t = ProveedorSimulado([texto("solo leí")])
     estado, _ = estado_f5(
         tmp_path,
-        {"a": a, "t": t},
-        permisos="solo_lectura",
+        {"a": ProveedorSimulado([]), "t": t},
         agentes={
             "trabajador": {"modelo": "t:m"},
-            "escritor": {"descripcion": "escribe", "prompt": "Escribes", "herramientas": ["escritura"], "modelo": "t:m"},
+            "escritor": {
+                "descripcion": "escribe",
+                "prompt": "Escribes",
+                "herramientas": ["escritura"],
+                "modelo": "t:m",
+            },
         },
     )
-    await turno(estado, "tarea")
+    await comando(estado, "/permisos solo_lectura")  # el Delegador lee el modo en cada llamada (§2.1)
+    contexto = estado.contexto()
+    assert "solo leí" in await estado.delegador.ejecutar({"rol": "trabajador", "brief": "haz"}, contexto)
     assert nombres_herramientas(t.peticiones[0]) == LECTURA
+    with pytest.raises(ErrorHerramienta, match="solo_lectura"):
+        await estado.delegador.ejecutar({"rol": "escritor", "brief": "escribe"}, contexto)
     assert len(t.peticiones) == 1
-    assert resultados_tool(a)[-1].startswith("Error") and "solo_lectura" in resultados_tool(a)[-1]
 
 
 async def test_permisos_cambiados_en_la_sesion_se_aplican_a_la_siguiente_delegacion(tmp_path: Path) -> None:
-    a = ProveedorSimulado([[delegar("1", "trabajador", "haz")], texto("ok")])
+    a = ProveedorSimulado([[delegar("1", "trabajador", "haz")], texto("ok"), texto("sin delegar")])
     t = ProveedorSimulado([texto("hecho")])
     estado, _ = estado_f5(tmp_path, {"a": a, "t": t}, agentes={"trabajador": {"modelo": "t:m"}})
-    await comando(estado, "/permisos solo_lectura")
     await turno(estado, "tarea")
-    assert nombres_herramientas(t.peticiones[0]) == LECTURA
+    assert {"escribir_archivo", "ejecutar_comando"} <= nombres_herramientas(t.peticiones[0])
+    await comando(estado, "/permisos solo_lectura")
+    await turno(estado, "otra")
+    assert nombres_herramientas(a.peticiones[-1]) == LECTURA
 
 
 # --- 5-7. Reglas denegar -----------------------------------------------------------------
@@ -222,6 +246,18 @@ async def test_denegar_un_solo_rol(tmp_path: Path) -> None:
     assert t.peticiones == []
     assert resultados_tool(a, 1)[0].startswith("Denegado")
     assert "revisado" in resultados_tool(a)[-1]
+
+
+async def test_reglas_denegar_sin_distinguir_mayusculas_y_por_categoria(tmp_path: Path) -> None:
+    for regla in ("delegar(TRABAJADOR)", "lectura(*)"):
+        a = ProveedorSimulado([[delegar("1", "trabajador", "haz")], texto("ok")])
+        t = ProveedorSimulado([])
+        raiz = tmp_path / regla.replace("(", "_").replace(")", "").replace("*", "x")
+        raiz.mkdir()
+        estado, _ = estado_f5(raiz, {"a": a, "t": t}, denegar=[regla], agentes={"trabajador": {"modelo": "t:m"}})
+        await turno(estado, "tarea")
+        assert t.peticiones == [], regla
+        assert resultados_tool(a)[0].startswith("Denegado"), regla
 
 
 async def test_el_proyecto_puede_denegar_la_delegacion(tmp_path: Path) -> None:
@@ -506,6 +542,44 @@ async def test_ctrl_c_en_una_confirmacion_cancela_y_espera_al_hermano(tmp_path: 
     assert not (tmp_path / "a.txt").exists()
 
 
+async def test_tras_ctrl_c_en_una_pregunta_no_se_abre_la_del_hermano(tmp_path: Path) -> None:
+    motivos: list[str] = []
+
+    async def confirmar(nombre, argumentos, motivo):
+        motivos.append(motivo)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        raise asyncio.CancelledError  # Ctrl+C en la consola
+
+    a = ProveedorSimulado([[delegar("1", "trabajador", "uno", "x:m"), delegar("2", "trabajador", "dos", "y:m")]])
+    x = ProveedorSimulado([escribir("a.txt"), texto("no")])
+    y = ProveedorSimulado([escribir("b.txt"), texto("no")])
+    estado, _ = estado_f5(
+        tmp_path,
+        {"a": a, "x": x, "y": y},
+        permisos="preguntar",
+        confirmar=confirmar,
+        delegar_modelos=["x:m", "y:m"],
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await estado.conversacion.turno(estado.proveedor_turno(), estado.modelo, "tarea", None, estado.opciones())
+    assert len(motivos) == 1
+    assert not (tmp_path / "a.txt").exists() and not (tmp_path / "b.txt").exists()
+    # La marca de cancelación no se arrastra al paso siguiente.
+    assert estado.delegador._cancelando is False
+
+
+async def test_el_secreto_del_informe_se_redacta(tmp_path: Path) -> None:
+    secreto = "sk-SECRETO-1234567890abcdef"
+    a = ProveedorSimulado([[delegar("1", "revisor", "revisa")], texto("ok")])
+    r = ProveedorSimulado([texto(f"encontré la clave {secreto}")])
+    estado, _ = estado_f5(tmp_path, {"a": a, "r": r}, agentes={"revisor": {"modelo": "r:m"}})
+    estado.redactor.registrar(secreto)
+    await turno(estado, "tarea")
+    informe = resultados_tool(a)[0]
+    assert "encontré la clave" in informe and secreto not in informe
+
+
 async def test_confirmaciones_en_paralelo_no_se_solapan_y_retienen_eventos(tmp_path: Path) -> None:
     activas = 0
     maximo = 0
@@ -627,9 +701,7 @@ async def test_rol_con_modelo_fijo_no_salta_sin_respaldo(tmp_path: Path) -> None
     a = ProveedorSimulado([[delegar("1", "revisor", "revisa")], texto("sigo")])
     p = ProveedorSimulado([[SIN_SALDO]])
     q = ProveedorSimulado([])
-    estado, _ = estado_f5(
-        tmp_path, {"a": a, "p": p, "q": q}, respaldo=["q:m"], agentes={"revisor": {"modelo": "p:m"}}
-    )
+    estado, _ = estado_f5(tmp_path, {"a": a, "p": p, "q": q}, respaldo=["q:m"], agentes={"revisor": {"modelo": "p:m"}})
     await turno(estado, "tarea")
     assert q.peticiones == []
     assert "sin_saldo" in resultados_tool(a)[0]
@@ -643,8 +715,10 @@ async def test_uso_de_un_subagente_cancelado_queda_registrado(tmp_path: Path) ->
     tarea = asyncio.create_task(
         estado.conversacion.turno(estado.proveedor_turno(), estado.modelo, "tarea", None, estado.opciones())
     )
-    for _ in range(100):
-        await asyncio.sleep(0)
+    for _ in range(500):  # listar hace E/S real: se sondea en vez de contar vueltas del bucle
+        if len(r.peticiones) == 2:
+            break
+        await asyncio.sleep(0.01)
     assert len(r.peticiones) == 2
     tarea.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -685,6 +759,7 @@ def test_pintor_prefija_los_eventos_del_subagente_y_calla_su_texto() -> None:
     pintor.cerrar()
     visto = salida.getvalue()
     assert "[revisor]" in visto and "leer_archivo" in visto
+    assert "\\[" not in visto  # sin doble escape del markup
     assert "texto-en-streaming" not in visto
 
 
@@ -710,7 +785,8 @@ def test_config_agentes_valida(tmp_path: Path) -> None:
         "delegar_modelos = ['a:m']\n"
         + PERFILES
         + "[agentes.revisor]\nmodelo='a:m'\nmax_pasos=5\nrespaldo=true\n"
-        + "[agentes.documentador]\ndescripcion='Redacta'\nprompt='Eres redactor'\nherramientas=['lectura','escritura']\n",
+        + "[agentes.documentador]\ndescripcion='Redacta'\nprompt='Eres redactor'\n"
+        + "herramientas=['lectura','escritura']\n",
         encoding="utf-8",
     )
     config = cargar(ruta)

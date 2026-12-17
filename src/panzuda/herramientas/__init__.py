@@ -22,6 +22,9 @@ class Contexto:
     # base_url_env de todos los perfiles) y patrones fnmatch (entorno_excluir). Sin distinguir mayúsculas.
     entorno_nombres: frozenset[str] = frozenset()
     entorno_patrones: tuple[str, ...] = ()
+    # Eventos de interfaz del turno en curso (F5 §2.4): lo rellena Conversacion._ejecutar. Lo usa
+    # delegar para mostrar el progreso del sub-agente. Tipo laxo para no importar conversacion.
+    avisar: Callable[[object], None] | None = None
 
 
 @dataclass
@@ -38,6 +41,10 @@ class Herramienta:
     comando: Callable[[dict[str, Any]], str | None] = field(default=lambda _a: None)
     # Lo que se muestra al pedir confirmación: diff, contenido o comando (spec §6.3).
     vista_previa: Callable[[dict[str, Any], Contexto], str] | None = None
+    # Texto con el que se comparan las reglas denegar si no hay rutas ni comando (F5 §2.2): el rol en delegar.
+    objetivo: Callable[[dict[str, Any]], str | None] = field(default=lambda _a: None)
+    # Varias llamadas paralelas del mismo paso se ejecutan a la vez (F5 §2.5).
+    paralela: bool = False
 
     def esquema(self) -> dict[str, Any]:
         return {"nombre": self.nombre, "descripcion": self.descripcion, "parametros": self.parametros}

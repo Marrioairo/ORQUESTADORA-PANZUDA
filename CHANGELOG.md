@@ -2,6 +2,25 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.7.0] - 2026-12-17 · F5: sub-agentes
+
+### Añadido
+- **Herramienta `delegar(rol, brief)`.** Lanza un sub-agente con contexto limpio, su propio modelo y sus propias herramientas, y devuelve solo su informe final.
+  - **Roles predefinidos:** `planificador` (lectura), `trabajador` (lectura, escritura y ejecución) y `revisor` Goldfish (lectura).
+  - **Roles propios:** se ajustan o se crean en `[agentes.<rol>]`.
+  - **Sin delegación anidada:** un sub-agente no puede delegar.
+- **Paralelo.** Varias delegaciones del mismo paso se ejecutan a la vez, como mucho 4.
+  - Ctrl+C las cancela y espera a que terminen todas.
+  - Los informes ya terminados se conservan en el historial.
+- **Permisos compartidos.** Las acciones de los sub-agentes pasan por la misma política, y las confirmaciones salen de una en una, con el rol delante.
+  - Reglas `delegar(*)` y `delegar(<rol>)` en `denegar`, también desde `.panzuda/permisos.toml`.
+  - En `solo_lectura` no se ofrece `delegar`.
+- **Modelos.** `delegar_modelos` es la lista de modelos que el agente puede elegir para un sub-agente.
+  - Un rol con modelo fijo no usa el respaldo salvo que tenga `respaldo = true`.
+  - Si un sub-agente salta a otro modelo, el modelo del principal no cambia.
+- **Uso de tokens por modelo.** El uso de cada sub-agente se registra en la sesión a nombre del modelo que lo consumió, aunque haya habido un salto o se haya cancelado. `/contexto` lo muestra.
+- **Comando `/agentes`.**
+
 ## [0.6.0] - 2026-12-16 · F4.6: cadena continua
 
 ### Añadido

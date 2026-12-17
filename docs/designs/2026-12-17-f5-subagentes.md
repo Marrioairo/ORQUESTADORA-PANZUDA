@@ -43,28 +43,47 @@
 @dataclass(frozen=True)
 class Rol:
     nombre: str
-    descripcion: str               # la ve el modelo principal en el esquema de delegar
-    prompt: str                    # va al prompt de sistema del sub-agente
-    categorias: tuple[str, ...]    # subconjunto de ("lectura", "escritura", "ejecucion")
-    modelo: str | None = None      # "perfil:modelo"; None → modelo activo del principal
+    descripcion: str  # la ve el modelo principal en el esquema de delegar
+    prompt: str  # va al prompt de sistema del sub-agente
+    categorias: tuple[str, ...]  # subconjunto de ("lectura", "escritura", "ejecucion")
+    modelo: str | None = None  # "perfil:modelo"; None → modelo activo del principal
     max_pasos: int = 25
-    respaldo: bool | None = None   # None → True si no fija modelo, False si lo fija (§2.3)
+    respaldo: bool | None = None  # None → True si no fija modelo, False si lo fija (§2.3)
+
 
 ROLES_PREDEFINIDOS: dict[str, Rol]
 MAX_PARALELO = 4
 
+
 def roles(config: Config) -> dict[str, Rol]: ...
 
+
 @dataclass
-class InicioSubagente: rol: str; etiqueta: str
+class InicioSubagente:
+    rol: str
+    etiqueta: str
+
+
 @dataclass
-class EventoSubagente: rol: str; etiqueta: str; evento: object
+class EventoSubagente:
+    rol: str
+    etiqueta: str
+    evento: object
+
+
 @dataclass
-class FinSubagente: rol: str; etiqueta: str; ok: bool; pasos: int; uso: Uso | None
+class FinSubagente:
+    rol: str
+    etiqueta: str
+    ok: bool
+    pasos: int
+    uso: Uso | None
+
 
 class Delegador:
-    def __init__(self, *, config, resolver, registro_base, politica, confirmar, redactar,
-                 instrucciones, registrar_uso) -> None: ...
+    def __init__(
+        self, *, config, resolver, registro_base, politica, confirmar, redactar, instrucciones, registrar_uso
+    ) -> None: ...
     def herramienta(self) -> Herramienta: ...
     async def ejecutar(self, args: dict, contexto: Contexto) -> str: ...
 ```
@@ -258,7 +277,7 @@ Las reglas de validación, por campo:
 ### 2.9 Integración en `Estado`
 
 - `self.registro` es `registro_completo()` más `delegar`, que así sale en `/tools`.
-- `registro_activo()` en `solo_lectura` filtra por categoría `lectura`, que incluye `delegar`.
+- `registro_activo()` en `solo_lectura` ofrece solo `leer_archivo`, `listar` y `buscar`, **sin `delegar`**. Lo exige una prueba existente de F3 (`test_solo_lectura_no_ofrece_escritura`), que no se modifica (QA-02), y es coherente: el modo más restrictivo no gasta tokens en otros modelos. La reducción del paso 2 de §2.4 queda como defensa adicional.
 - `Contexto.avisar` lo rellena `Conversacion._ejecutar` con `replace(opciones.contexto, avisar=avisar)`.
 - El modo no interactivo (`-p`) usa el mismo `Estado`. Sin confirmador, se deniega todo lo que necesite confirmación, como hoy.
 
@@ -286,7 +305,7 @@ Las reglas de validación, por campo:
 
 2. El revisor y el planificador solo reciben herramientas de lectura. Una `escribir_archivo` sale como herramienta desconocida y no se escribe nada.
 3. Ningún sub-agente recibe `delegar`.
-4. En `solo_lectura`, el trabajador solo recibe lectura y un rol que solo escribe da error.
+4. En `solo_lectura` no se ofrece `delegar`, y si el modelo lo pide sale como herramienta desconocida. Llamado directamente, el `Delegador` reduce el trabajador a lectura, y un rol que solo escribe da error.
 
 **Reglas `denegar`**
 
@@ -330,7 +349,7 @@ Las reglas de validación, por campo:
 26. El Pintor muestra los prefijos y no muestra el texto de los sub-agentes.
 27. `/agentes` lista los roles y su modelo efectivo.
 28. Config `[agentes]` y `delegar_modelos`: casos válidos e inválidos (§2.8).
-29. `/permisos solo_lectura` en mitad de la sesión se aplica a la delegación siguiente.
+29. Tras `/permisos solo_lectura` en mitad de la sesión, el turno siguiente ya no ofrece `delegar`.
 30. Las pruebas existentes siguen verdes sin modificarlas (QA-02).
 
 **e2e.** Un script en el scratchpad, sin versionar, como los de F3 a F4.6, con un servidor falso compatible con OpenAI en loopback. El principal delega en dos roles con modelos distintos y el script debe terminar con EXIT 0. En el informe se cita su salida.
@@ -382,3 +401,32 @@ La ronda 2 confirma resueltos B1, B2 y M1–M6.
 | n2 | Nit | La rama `permitir` exacta es código muerto | Eliminada de §2.2 |
 | n3 | Nit | Orden de cierre en modo nativo | Se mantiene: es válido |
 | n4 | Nit | El e2e no se versiona | Se cita el comando y su salida literal |
+
+### 6.2 Implementación
+
+- **`delegar` en `solo_lectura`.** No se ofrece (§2.9). Lo exige una prueba existente de F3 que no se toca (QA-02). Las pruebas 4 y 29, escritas en rojo antes de este cambio, se adaptaron a la nueva decisión antes de llegar a pasar nunca.
+- **Segunda cancelación.** Durante la espera, una segunda cancelación ya no vuelve a cancelar a las hijas. Ya tienen la cancelación pedida, y repetirla interrumpía su limpieza (lo detectó la prueba 21b). Solo se sigue esperando y la cancelación se relanza al terminar.
+- **Margen de la prueba 24.** La prueba sondeaba con un número fijo de vueltas del bucle, y la E/S real de `listar` no siempre terminaba a tiempo. Ahora sondea con un tiempo máximo.
+- **`sistema()` y objetos parciales.** Lee `prompt_rol` con `getattr`, para admitir objetos que imitan `OpcionesAgente` sin ese campo, como el de una prueba existente de F4.
+- **Firmas reales.**
+  - `resolver` devuelve `(proveedor, modelo)`; el modo de herramientas sale del perfil.
+  - La comparación con el objetivo está en `Politica._denegado`, no en `_coincide`. El efecto es el descrito en §2.2.
+  - `Delegador` recibe además `etiqueta_activa`, que es una función.
+
+### 6.3 Revisión Goldfish de la diff
+
+La revisión no encontró Blockers ni Majors.
+
+| Id | Severidad | Hallazgo | Resolución |
+|---|---|---|---|
+| m1 | Minor | Tras Ctrl+C en la pregunta de un sub-agente, se abría la del hermano | `_cancelando`: quien espera el lock no llega a preguntar. Se limpia al terminar todos los activos. Hay una prueba, y se verificó por mutación que falla sin el arreglo. |
+| m2 | Minor | Los fallos tempranos se pintaban sobre una pregunta | Se valida y se resuelve antes del semáforo (`_preparar`). Un fallo interno del turno espera a la pregunta en curso. |
+| m3 | Minor | Ninguna prueba cubría la lectura dinámica de `politica.modo` | La prueba 4b arranca en `automatico` y cambia con `/permisos`. |
+| m4 | Minor | Un rol con modelo remoto envía archivos locales | Se avisa en el README, en `config.ejemplo.toml` y en `/agentes`. |
+| n1 | Nit | Divergencias entre la spec y el código | Se alinean en §6.2 |
+| n2 | Nit | `prompt_rol` se leía de dos formas | Se lee una vez con `getattr` |
+| n3 | Nit | `type: ignore` en `_resolver_subagente` | Se anota `-> tuple[Provider, str]` |
+| n4 | Nit | `/tools` muestra `delegar` como "(lectura)" | Se mantiene: es su categoría real, y el README lo explica |
+| n5 | Nit | `/agentes` no mostraba el respaldo | Ahora muestra "con respaldo" o "sin respaldo" |
+| n6 | Nit | Pruebas que faltaban | Mayúsculas en la regla, `lectura(*)` y redacción del informe |
+| n7 | Nit | Posible doble escape en `/agentes` | Se escapa la cabecera; la línea de cada rol se escapa una sola vez |

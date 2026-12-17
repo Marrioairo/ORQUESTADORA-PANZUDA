@@ -102,7 +102,8 @@ class Regla:
 def sujetos_validos() -> frozenset[str]:
     from panzuda.herramientas import registro_completo
 
-    return frozenset(CATEGORIAS) | {h.nombre for h in registro_completo().todas()}
+    # delegar no está en registro_completo (los sub-agentes no la reciben), pero admite reglas (F5 §2.2).
+    return frozenset(CATEGORIAS) | {h.nombre for h in registro_completo().todas()} | {"delegar"}
 
 
 def parsear_regla(texto: str) -> Regla:
@@ -214,7 +215,7 @@ class Politica:
             return Decision.DENEGAR, fuera
         comando = herramienta.comando(args)
 
-        motivo = self._denegado(herramienta, rutas, comando)
+        motivo = self._denegado(herramienta, rutas, comando, herramienta.objetivo(args))
         if motivo:
             return Decision.DENEGAR, motivo
         if self.modo == "solo_lectura" and categoria != "lectura":
@@ -300,10 +301,20 @@ class Politica:
             return any(coincide_ruta(regla.patron, r, windows=True) for r in rutas)
         return bool(rutas) and all(coincide_ruta(regla.patron, r, self._windows) for r in rutas)
 
-    def _denegado(self, herramienta: Herramienta, rutas: list[str], comando: str | None) -> str:
+    def _denegado(
+        self, herramienta: Herramienta, rutas: list[str], comando: str | None, objetivo: str | None = None
+    ) -> str:
         for regla in [*self.reglas.denegar, *self._por_defecto]:
             # denegar se compara sin distinguir mayúsculas: más restrictivo (PowerShell no las distingue).
-            if regla.aplica_a(herramienta) and self._coincide(regla, rutas, comando, minusculas=True):
+            if not regla.aplica_a(herramienta):
+                continue
+            if self._coincide(regla, rutas, comando, minusculas=True) or (
+                # Sin rutas ni comando (delegar, F5 §2.2): el patrón se compara con el objetivo, p. ej. el rol.
+                objetivo is not None
+                and not rutas
+                and comando is None
+                and fnmatchcase(objetivo.lower(), regla.patron.lower())
+            ):
                 return f"la regla denegar {regla.texto} lo prohíbe"
         if comando is not None:
             motivo = comando_denegado(comando)

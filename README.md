@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F4: sesiones, contexto y modo no interactivo.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Los sub-agentes llegan en F5.
+**Fase F5: sub-agentes.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas.
 
 | Fase | Contenido |
 |---|---|
@@ -62,6 +62,21 @@ Reglas de seguridad:
 - Tu modelo elegido (con `/model` o `modelo_por_defecto`) sigue siempre en la cadena: tras un salto se puede volver a él.
 - Si fallan todos a la vez por un límite o una caída, la tarea espera y reintenta sola (hasta `espera_respaldo_max_s`, 30 min por defecto). Si el fallo es de los que esperar no arregla (saldo, clave), avisa enseguida.
 
+### Sub-agentes
+- El modelo usa la herramienta `delegar(rol, brief)`. El sub-agente empieza con el contexto limpio (no ve la conversación, solo el brief), trabaja con su propio modelo y devuelve solo su informe final.
+- **Roles predefinidos:**
+  - `planificador`: solo lee y escribe una spec.
+  - `trabajador`: lee, escribe y ejecuta.
+  - `revisor`: revisión Goldfish, solo lee y clasifica hallazgos Blocker, Major, Minor o Nit.
+- **Roles propios:** se ajustan o se crean en `[agentes.<rol>]` de `config.toml` (ver `config.ejemplo.toml`). `/agentes` los lista.
+- **Paralelo:** varias delegaciones en la misma respuesta se ejecutan a la vez, como mucho 4. En la consola ves su progreso con el prefijo `[rol]`, y el uso de tokens de cada una se suma a su modelo en `/contexto`.
+- **Permisos:** cada acción de un sub-agente pasa por tus mismos permisos y confirmaciones, que salen de una en una y con el rol delante.
+  - Si respondes `t`, el permiso vale para toda la sesión, también para el agente principal.
+  - En `solo_lectura` no se ofrece `delegar`.
+  - `denegar = ["delegar(*)"]` la prohíbe y `denegar = ["delegar(trabajador)"]` prohíbe solo ese rol, también desde `.panzuda/permisos.toml`. Una regla `lectura(*)` también la bloquea.
+- **Privacidad:** el modelo de un rol recibe todo lo que lee el sub-agente. Un rol con un modelo remoto envía a esa API los archivos locales que lea, aunque el agente principal sea local.
+- **Modelos:** el modelo solo puede elegir un modelo distinto para el sub-agente si lo pones en `delegar_modelos`. Un rol con modelo fijo no salta al `respaldo` salvo que pongas `respaldo = true` en ese rol, para que un modelo local no acabe mandando datos a una API remota sin que lo decidas.
+
 ## Uso
 ```
 panzuda                                  # usa modelo_por_defecto
@@ -84,6 +99,7 @@ Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo q
 | `/permisos` | Muestra el modo y las reglas. `/permisos solo_lectura\|preguntar\|automatico` lo cambia. |
 | `/sesion` | Sesión actual. `/sesion lista`, `/sesion nueva`, `/sesion reanudar <id>`, `/sesion borrar <id>`. |
 | `/contexto` | Tokens usados frente al `contexto` del perfil, instrucciones cargadas, uso y coste estimado. `/contexto recargar` relee `AGENTS.md`. |
+| `/agentes` | Roles de sub-agente: modelo, herramientas y límite de pasos. |
 | `/compactar [N]` | Resume los turnos antiguos con el modelo activo y conserva los últimos N (2 por defecto). Avisa al 80 % del contexto. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
 
