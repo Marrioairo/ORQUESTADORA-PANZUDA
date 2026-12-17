@@ -20,6 +20,9 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 ### Cambiado
 - `ejecutar_comando` usa el nuevo ejecutor común `ejecutar_proceso`, sin cambios de comportamiento.
 
+### Corregido
+- La salida de los procesos que no es UTF-8 (por ejemplo, el stderr de Python en cp1252 en Windows) se decodifica con la codificación local en lugar de salir con `\ufffd`. Si la salida ya contiene caracteres UTF-8 multibyte válidos, los bytes sueltos se siguen reemplazando, sin convertir el resto del texto en mojibake.
+
 ## [0.7.0] - 2026-12-17 · F5: sub-agentes
 
 ### Añadido
