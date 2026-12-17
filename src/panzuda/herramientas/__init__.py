@@ -45,6 +45,8 @@ class Herramienta:
     objetivo: Callable[[dict[str, Any]], str | None] = field(default=lambda _a: None)
     # Varias llamadas paralelas del mismo paso se ejecutan a la vez (F5 §2.5).
     paralela: bool = False
+    # De dónde sale: "integrada" o "cli" (herramientas declaradas en [herramientas_cli], F5.5 §2.4).
+    origen: str = "integrada"
 
     def esquema(self) -> dict[str, Any]:
         return {"nombre": self.nombre, "descripcion": self.descripcion, "parametros": self.parametros}

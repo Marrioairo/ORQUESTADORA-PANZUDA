@@ -103,3 +103,30 @@ herramientas = ["lectura", "escritura"]
 modelo = "claude:claude-sonnet-5-5"
 max_pasos = 20
 respaldo = true
+
+# Agente externo (F5.5): un programa en lugar de un modelo, por ejemplo tu agente en Go. El brief le
+# llega por stdin (o en {brief} con entrada = "argumento") y su stdout es el informe. Es ejecución:
+# pregunta en "preguntar". Su clave va en una variable de entorno nombrada en entorno_pasar, nunca aquí.
+[agentes.recon]
+descripcion = "Agente de reconocimiento en Go (solo contra sistemas autorizados)"
+externo = ["recon", "--formato", "informe"]   # nombre en el PATH, o ruta absoluta (C:/agentes/recon.exe)
+entrada = "stdin"
+timeout_s = 900
+entorno_pasar = ["RECON_API_KEY"]
+
+# Herramienta CLI declarativa (F5.5): sin shell; cada {parametro} va dentro de su argumento.
+# Los parámetros de texto necesitan patron (lista blanca). Úsala solo contra sistemas autorizados.
+[herramientas_cli.escaneo_puertos]
+descripcion = "Escanea los puertos más comunes de un host autorizado con nmap"
+comando = ["nmap", "-sV", "--top-ports", "{puertos}", "{objetivo}"]
+timeout_s = 300
+
+[herramientas_cli.escaneo_puertos.parametros.objetivo]
+descripcion = "Host o IP autorizado"
+patron = "[A-Za-z0-9.:-]+"
+
+[herramientas_cli.escaneo_puertos.parametros.puertos]
+tipo = "entero"
+minimo = 1
+maximo = 1000
+defecto = 100

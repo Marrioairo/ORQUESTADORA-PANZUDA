@@ -45,7 +45,8 @@ from panzuda.conversacion import (
     ResultadoTurno,
     sistema,
 )
-from panzuda.herramientas import Contexto, Registro, registro_completo
+from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
+from panzuda.herramientas.cli import herramienta_cli
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
@@ -103,10 +104,13 @@ class Estado:
     ) -> None:
         self.config = config
         self.confinamiento = Confinamiento(raiz or Path.cwd())
-        self.registro = registro_completo()
-        denegar_proyecto, avisos = cargar_reglas_proyecto(self.confinamiento.raiz)
+        self.registro = self._registro_base()
+        extra = frozenset(config.herramientas_cli)  # herramientas CLI: sujetos de reglas (F5.5 §2.4)
+        denegar_proyecto, avisos = cargar_reglas_proyecto(self.confinamiento.raiz, extra)
         config.avisos.extend(avisos)
-        reglas = Reglas(parsear_reglas(config.permitir), [*parsear_reglas(config.denegar), *denegar_proyecto])
+        reglas = Reglas(
+            parsear_reglas(config.permitir, extra), [*parsear_reglas(config.denegar, extra), *denegar_proyecto]
+        )
         self.politica = Politica(config.permisos, self.confinamiento, reglas)
         if self.politica.modo == "automatico" and AVISO_AUTOMATICO not in config.avisos:
             config.avisos.append(AVISO_AUTOMATICO)  # también si viene de config.toml (p. ej. heredado de F2)
@@ -134,6 +138,11 @@ class Estado:
                 self.redactor.registrar(config.clave(perfil))
             except ErrorConfig:
                 pass
+        # Variables que se pasan a programas externos: se redactan como las claves (F5.5 §2.5, m-G).
+        pasadas = [n for d in config.herramientas_cli.values() for n in d.entorno_pasar]
+        pasadas += [n for r in config.agentes.values() for n in r.get("entorno_pasar", [])]
+        for nombre in pasadas:
+            self.redactor.registrar(os.environ.get(nombre))
         # F4: sesión (se crea el archivo con el primer turno), instrucciones del proyecto y contexto.
         self.dir_sesiones = dir_sesiones
         self.sesion: Sesion | None = None
@@ -145,7 +154,7 @@ class Estado:
         self.delegador = Delegador(
             config=config,
             resolver=self._resolver_subagente,
-            registro_base=registro_completo(),  # sin delegar: los sub-agentes no delegan
+            registro_base=self._registro_base(),  # sin delegar: los sub-agentes no delegan
             politica=self.politica,
             confirmar=lambda: self.confirmar,
             redactar=self.redactor,
@@ -154,6 +163,13 @@ class Estado:
             etiqueta_activa=lambda: self.etiqueta,
         )
         self.registro.agregar(self.delegador.herramienta())
+
+    def _registro_base(self) -> Registro:
+        """Integradas y herramientas CLI declaradas (F5.5 §2.4); sin delegar."""
+        registro = registro_completo()
+        for decl in self.config.herramientas_cli.values():
+            registro.agregar(herramienta_cli(decl))
+        return registro
 
     def recargar_instrucciones(self) -> None:
         self.instrucciones, avisos = cargar_instrucciones(self.confinamiento, self.config.instrucciones_proyecto)
@@ -338,7 +354,13 @@ class Estado:
         return self.registro
 
     def preparar(self, nombre: str, argumentos: dict[str, object]) -> tuple[str, Callable[[], bool] | None]:
-        herramienta = self.registro.obtener(nombre)
+        if nombre == "agente_externo":  # herramienta sintética del Delegador (F5.5 §2.6)
+            try:
+                herramienta = self.delegador.herramienta_externa(argumentos)
+            except ErrorHerramienta:
+                return "", None
+        else:
+            herramienta = self.registro.obtener(nombre)
         if herramienta is None:
             return "", None
         vista = herramienta.vista_previa(argumentos, self.contexto()) if herramienta.vista_previa else ""
@@ -436,7 +458,9 @@ class Pintor:
         """Progreso de un sub-agente con su prefijo; su texto en streaming no se pinta (F5 §2.7)."""
         prefijo = f"  [{evento.rol}]"
         if isinstance(evento, InicioSubagente):
-            linea = f"{prefijo} empieza con {evento.etiqueta}"
+            linea = f"{prefijo} empieza " + ("(agente externo)" if evento.externo else f"con {evento.etiqueta}")
+        elif isinstance(evento, FinSubagente) and evento.externo:
+            linea = f"{prefijo} {'terminó' if evento.ok else 'falló'} (agente externo)"
         elif isinstance(evento, FinSubagente):
             estado = "terminó" if evento.ok else "falló"
             tokens = f" · tokens {evento.uso.entrada}/{evento.uso.salida}" if evento.uso else ""
@@ -624,13 +648,22 @@ def _cmd_tools(estado: Estado) -> None:
         f"directorio {escape(str(estado.confinamiento.raiz))}):"
     )
     for h in estado.registro_activo().todas():
-        c.print(f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria})[/] {escape(h.descripcion)}")
+        origen = "" if h.origen == "integrada" else f", {h.origen}"
+        c.print(f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria}{escape(origen)})[/] {escape(h.descripcion)}")
 
 
 def _cmd_agentes(estado: Estado) -> None:
     c = estado.consola
     c.print(escape("Roles para delegar (se cambian en [agentes.<rol>] de config.toml):"))
     for rol in roles(estado.config).values():
+        if rol.externo:
+            c.print(
+                escape(
+                    f"  {rol.nombre}: externo: {rol.externo[0]} (brief por {rol.entrada}, máx. {rol.timeout_s} s)"
+                    f" — {rol.descripcion}"
+                )
+            )
+            continue
         modelo = rol.modelo or f"{estado.etiqueta} (el activo)"
         herramientas = ", ".join(rol.categorias) or "sin herramientas"
         con_respaldo = rol.respaldo if rol.respaldo is not None else rol.modelo is None

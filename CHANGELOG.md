@@ -2,6 +2,24 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.8.0] - 2026-12-17 · F5.5: agentes externos y herramientas CLI
+
+### Añadido
+- **Agentes externos por CLI.** Un rol `[agentes.<rol>]` con `externo = [...]` ejecuta un programa en lugar de consultar un modelo.
+  - El brief llega por stdin o en `{brief}`, y el stdout es el informe.
+  - Un código distinto de 0 o un tiempo agotado (`timeout_s`, 600 s por defecto) se informa con stdout y stderr.
+  - Va en paralelo con los demás sub-agentes y Ctrl+C mata el proceso.
+- **Herramientas CLI declarativas** en `[herramientas_cli.<nombre>]`, con parámetros de texto con `patron` obligatorio o enteros con rango y valor por defecto.
+- **`entorno_pasar`:** variables que se pasan al programa. Nunca pueden ser las claves de panzuda, y sus valores se redactan.
+- **Reglas `agente_externo(<rol>)`** en `permitir` y `denegar`, y reglas con el nombre de cada herramienta CLI.
+
+### Seguridad
+- Los programas se ejecutan sin shell y se resuelven solo en directorios absolutos del `PATH`, nunca dentro del proyecto.
+- En Windows no se ejecutan `.bat` ni `.cmd`.
+
+### Cambiado
+- `ejecutar_comando` usa el nuevo ejecutor común `ejecutar_proceso`, sin cambios de comportamiento.
+
 ## [0.7.0] - 2026-12-17 · F5: sub-agentes
 
 ### Añadido

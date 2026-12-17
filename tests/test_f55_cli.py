@@ -15,6 +15,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from rich.console import Console
+
+from panzuda.config import ErrorConfig, cargar
+from panzuda.herramientas import Contexto, ErrorHerramienta
 from panzuda.herramientas.cli import (
     ErrorPlantilla,
     marcadores,
@@ -22,10 +26,6 @@ from panzuda.herramientas.cli import (
     sustituir,
     validar_programa,
 )
-from rich.console import Console
-
-from panzuda.config import ErrorConfig, cargar
-from panzuda.herramientas import Contexto, ErrorHerramienta
 from panzuda.herramientas.ejecucion import ejecutar_proceso
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mensajes import Fin, LlamadaHerramienta, TextoDelta
@@ -210,7 +210,19 @@ def test_bat_y_cmd_nunca(programa: str, windows: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    "programa", ["C:/a/x.bat.", "C:/a/x.cmd ", "x.cmd ", "C:/a/recon", "C:/a/x.exe.", "C:/a/x.exe:flujo", "x."]
+    "programa",
+    [
+        "C:/a/x.bat.",
+        "C:/a/x.cmd ",
+        "x.cmd ",
+        "C:/a/recon",
+        "C:/a/x.exe.",
+        "C:/a/x.exe:flujo",
+        "x.",
+        "C:x.exe",
+        "//srv/c/x.exe",
+        "\\\\srv\\c\\x.exe",
+    ],
 )
 def test_windows_lista_blanca(programa: str) -> None:
     # m-E: Win32 quita puntos y espacios finales y añade .exe a una ruta sin extensión.
@@ -264,7 +276,8 @@ def test_el_valor_no_se_vuelve_a_expandir() -> None:
 
 
 PERFILES = "[proveedores.a]\ntipo='openai'\nbase_url='https://a.example/v1'\nmodelos=['m']\n"
-PERFIL_B = "[proveedores.b]\ntipo='openai'\nbase_url='https://b.example/v1'\nmodelos=['m']\n"
+# clave_env que no casa con ningún patrón por defecto: solo la quita variables_protegidas() (m4).
+PERFIL_B = "[proveedores.b]\ntipo='openai'\nbase_url='https://b.example/v1'\nmodelos=['m']\nclave_env='MI_PROVEEDOR'\n"
 
 
 class Respuestas:
@@ -314,6 +327,13 @@ def externo_duerme(rol: str, programas: Path, pidf: Path, extra: str = "") -> st
     return f"[agentes.{rol}]\ndescripcion='d'\nexterno=[{argv}]\n{extra}"
 
 
+def ordenar_toml(toml: str, perfiles: str) -> str:
+    """Claves de nivel superior (permitir, denegar…) antes que cualquier tabla, como exige TOML."""
+    lineas = toml.splitlines(keepends=True)
+    corte = next((i for i, linea in enumerate(lineas) if linea.startswith("[")), len(lineas))
+    return "".join(lineas[:corte]) + perfiles + "".join(lineas[corte:])
+
+
 def preparar_estado(
     tmp_path: Path,
     toml: str,
@@ -324,7 +344,7 @@ def preparar_estado(
     confirmar=None,
 ):
     ruta = tmp_path / "config.toml"
-    ruta.write_text(f"permisos='{permisos}'\n" + PERFILES + PERFIL_B + toml, encoding="utf-8")
+    ruta.write_text(f"permisos='{permisos}'\n" + ordenar_toml(toml, PERFILES + PERFIL_B), encoding="utf-8")
     config = cargar(ruta)
     raiz = tmp_path / "proy"
     raiz.mkdir(exist_ok=True)
@@ -369,7 +389,9 @@ def programas(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
     (d / "entorno.py").write_text(
-        "import os\nprint(os.environ.get('PZ_F55_KEY'), os.environ.get('RECON_API_KEY'))\n", encoding="utf-8"
+        "import os\nv = [os.environ.get(n) for n in ('PZ_F55_KEY', 'MI_PROVEEDOR', 'RECON_API_KEY')]\n"
+        "print('VARS', *v)\n",
+        encoding="utf-8",
     )
     (d / "duerme.py").write_text(
         "import os, sys, time\nopen(sys.argv[1], 'w').write(str(os.getpid()))\ntime.sleep(60)\n",
@@ -387,7 +409,7 @@ async def test_herramienta_cli_esquema_y_argv(tmp_path: Path, programas: Path) -
     h = estado.registro.obtener("escaneo")
     assert h is not None and h.categoria == "ejecucion" and h.origen == "cli"
     props = h.parametros["properties"]
-    assert props["objetivo"]["pattern"] == "^(?:[A-Za-z0-9.:-]+)$"
+    assert props["objetivo"]["pattern"] == "^(?!-)(?:[A-Za-z0-9.:-]+)$"  # sin guion inicial (m1)
     assert props["n"]["minimum"] == 1 and props["n"]["maximum"] == 1000
     assert h.parametros["required"] == ["objetivo"]
     assert h.parametros["additionalProperties"] is False
@@ -434,13 +456,27 @@ async def test_valor_con_guion_inicial_se_rechaza_salvo_guion(tmp_path: Path, pr
     a = ProveedorSimulado([[llamada("1", "eco", objetivo="--output=/etc/x")], texto("ok")])
     estado, _, _ = preparar_estado(tmp_path, toml_cli("eco", str(programas / "args.py"), parametros=sin), {"a": a})
     await turno(estado, "eco")
-    assert "guion" in resultados_tool(a)[0] and "Código de salida" not in resultados_tool(a)[0]
+    assert "objetivo" in resultados_tool(a)[0] and "Código de salida" not in resultados_tool(a)[0]
 
     con = params_simples("eco", guion=True)
     b = ProveedorSimulado([[llamada("1", "eco", objetivo="-v")], texto("ok")])
     estado, _, _ = preparar_estado(tmp_path, toml_cli("eco", str(programas / "args.py"), parametros=con), {"a": b})
     await turno(estado, "eco")
     assert '"-v"' in resultados_tool(b)[0]
+
+
+async def test_guion_se_rechaza_sin_preguntar(tmp_path: Path, programas: Path) -> None:
+    # m1: se rechaza en validar, antes de la política: no se pregunta por un comando que no se ejecutaría.
+    a = ProveedorSimulado([[llamada("1", "eco", objetivo="--output=/etc/x")], texto("ok")])
+    estado, _, sesion = preparar_estado(
+        tmp_path,
+        toml_cli("eco", str(programas / "args.py"), parametros=params_simples("eco")),
+        {"a": a},
+        permisos="preguntar",
+    )
+    await turno(estado, "eco")
+    assert sesion.preguntas == []
+    assert "argumentos inválidos" in resultados_tool(a)[0]
 
 
 async def test_entero_float_se_normaliza(tmp_path: Path, programas: Path) -> None:
@@ -521,6 +557,7 @@ async def test_entorno_sin_claves_y_con_entorno_pasar(
     tmp_path: Path, programas: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PZ_F55_KEY", "clave-de-panzuda-no")
+    monkeypatch.setenv("MI_PROVEEDOR", "clave-del-perfil-b-no")
     monkeypatch.setenv("RECON_API_KEY", "clave-propia-del-agente-123456")
     parametros = params_simples("env")
     toml = toml_cli(
@@ -530,11 +567,8 @@ async def test_entorno_sin_claves_y_con_entorno_pasar(
     estado, _, _ = preparar_estado(tmp_path, toml, {"a": a})
     await turno(estado, "x")
     salida = resultados_tool(a)[0]
-    assert "clave-de-panzuda-no" not in salida
-    assert "None" in salida
-    # El valor pasado llega al programa, pero se redacta en lo que vuelve al modelo (m-G).
-    assert "clave-propia-del-agente-123456" not in salida
-    assert estado.redactor("clave-propia-del-agente-123456") != "clave-propia-del-agente-123456"
+    # Ni la del patrón por defecto ni la del perfil; la de entorno_pasar llega, pero redactada (m-G, m4).
+    assert "VARS None None <REDACTADO>" in salida
 
 
 async def test_tiempo_agotado_herramienta_cli(tmp_path: Path, programas: Path) -> None:
@@ -722,10 +756,60 @@ async def test_confirmaciones_serializadas_y_ctrl_c_cancela_hermano(tmp_path: Pa
     assert estado.delegador._cancelando is False
 
 
+async def test_confirmaciones_de_agentes_externos_no_se_solapan(tmp_path: Path, programas: Path) -> None:
+    activas = 0
+    maximo = 0
+
+    async def confirmar(nombre, argumentos, motivo):
+        nonlocal activas, maximo
+        activas += 1
+        maximo = max(maximo, activas)
+        for _ in range(10):
+            await asyncio.sleep(0)
+        activas -= 1
+        return True, ""
+
+    toml = toml_externo("recon", str(programas / "recon.py")) + toml_externo("otro", str(programas / "recon.py"))
+    a = ProveedorSimulado([[delegar("1", "recon", "uno"), delegar("2", "otro", "dos")], texto("fin")])
+    estado, _, _ = preparar_estado(tmp_path, toml, {"a": a}, permisos="preguntar", confirmar=confirmar)
+    await turno(estado, "tarea")
+    assert maximo == 1
+    r = resultados_tool(a)
+    assert "INFORME: UNO" in r[0] and "INFORME: DOS" in r[1]
+
+
+async def test_vista_previa_muestra_la_ruta_que_se_ejecuta(tmp_path: Path, programas: Path) -> None:
+    # m2: durante la confirmación, Estado.preparar devuelve la herramienta ya preparada (misma ruta).
+    vistas: list[str] = []
+    estado_ref: list = []
+
+    async def confirmar(nombre, argumentos, motivo):
+        vista, _ = estado_ref[0].preparar(nombre, argumentos)
+        vistas.append(vista)
+        return True, ""
+
+    a = ProveedorSimulado([[delegar("1", "recon", "hola")], texto("fin")])
+    estado, _, _ = preparar_estado(
+        tmp_path,
+        toml_externo("recon", str(programas / "recon.py")),
+        {"a": a},
+        permisos="preguntar",
+        confirmar=confirmar,
+    )
+    estado_ref.append(estado)
+    preparada = []
+    original = estado.delegador._construir_externa
+    estado.delegador._construir_externa = lambda *args: preparada.append(args) or original(*args)
+    await turno(estado, "tarea")
+    assert len(preparada) == 1  # no se construye otra herramienta para la vista previa
+    assert f"programa: {PY}" in vistas[0] and "brief (stdin): hola" in vistas[0]
+
+
 async def test_tiempo_agotado_y_entorno_de_agente_externo(
     tmp_path: Path, programas: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PZ_F55_KEY", "de-panzuda")
+    monkeypatch.setenv("MI_PROVEEDOR", "del-perfil-b")
     monkeypatch.setenv("RECON_API_KEY", "propia-del-agente-abcdef")
     pidf = tmp_path / "pid.txt"
     toml = toml_externo("env", str(programas / "entorno.py"), extra="entorno_pasar=['RECON_API_KEY']\n") + (
@@ -735,7 +819,7 @@ async def test_tiempo_agotado_y_entorno_de_agente_externo(
     estado, _, _ = preparar_estado(tmp_path, toml, {"a": a})
     await turno(estado, "tarea")
     r = resultados_tool(a)
-    assert "de-panzuda" not in r[0] and "None" in r[0] and "propia-del-agente-abcdef" not in r[0]
+    assert "VARS None None <REDACTADO>" in r[0]
     assert "agotado" in r[1].lower()
 
 
@@ -766,7 +850,7 @@ async def test_brief_demasiado_largo_en_modo_argumento(tmp_path: Path, programas
 
 def cargar_toml(tmp_path: Path, toml: str):
     ruta = tmp_path / "config.toml"
-    ruta.write_text(PERFILES + toml, encoding="utf-8")
+    ruta.write_text(ordenar_toml(toml, PERFILES), encoding="utf-8")
     return cargar(ruta)
 
 

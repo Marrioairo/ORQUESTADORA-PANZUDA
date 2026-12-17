@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F5: sub-agentes.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas.
+**Fase F5.5: agentes externos y herramientas CLI.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código.
 
 | Fase | Contenido |
 |---|---|
@@ -22,6 +22,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F4.5 | Claude (API de Anthropic) y respaldo automático entre proveedores |
 | F4.6 | Cadena con todos los proveedores y espera cuando fallan todos |
 | F5 | Orquestador de sub-agentes (planificador, trabajador y revisor Goldfish) |
+| F5.5 | Agentes externos por CLI y herramientas CLI declarativas |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -76,6 +77,18 @@ Reglas de seguridad:
   - `denegar = ["delegar(*)"]` la prohíbe y `denegar = ["delegar(trabajador)"]` prohíbe solo ese rol, también desde `.panzuda/permisos.toml`. Una regla `lectura(*)` también la bloquea.
 - **Privacidad:** el modelo de un rol recibe todo lo que lee el sub-agente. Un rol con un modelo remoto envía a esa API los archivos locales que lea, aunque el agente principal sea local.
 - **Modelos:** el modelo solo puede elegir un modelo distinto para el sub-agente si lo pones en `delegar_modelos`. Un rol con modelo fijo no salta al `respaldo` salvo que pongas `respaldo = true` en ese rol, para que un modelo local no acabe mandando datos a una API remota sin que lo decidas.
+
+### Agentes externos y herramientas CLI
+- **Agente externo:** un rol `[agentes.<rol>]` con `externo = ["programa", ...]` no consulta ningún modelo: ejecuta ese programa. El brief le llega por la entrada estándar (`entrada = "stdin"`, por defecto) o en el argumento `{brief}` (`entrada = "argumento"`), y lo que escribe en **stdout** es su informe. Lo que escribe en stderr solo aparece si termina con error. Sirve para tus agentes en Go o en cualquier lenguaje.
+- **Herramienta CLI:** `[herramientas_cli.<nombre>]` declara un programa con argumentos `{parametro}` y parámetros tipados. Los de texto necesitan un `patron` (lista blanca), y un valor que empiece por `-` se rechaza salvo con `guion = true`. El modelo la llama como cualquier otra herramienta. `/tools` la muestra con `(ejecucion, cli)`.
+- **Sin shell:** cada valor va dentro de su argumento y nunca se interpreta. Si declaras `bash`, `cmd.exe` o `powershell.exe` como programa, vuelves a meter un shell, y entonces la única defensa es el `patron`.
+- **Programa:** un nombre (se busca solo en directorios absolutos del `PATH`) o una ruta absoluta. Nunca se ejecuta un programa que esté dentro del directorio de trabajo, porque el modelo puede escribir ahí; si arrancas panzuda en tu carpeta personal, los programas de `~/go/bin` quedan dentro, así que arráncalo en el proyecto. En Windows solo `.exe` y `.com`: para un script, declara el intérprete y el script como argumentos.
+- **Permisos:** las dos cosas son de la categoría `ejecucion`, así que preguntan en `preguntar` y no están disponibles en `solo_lectura`. La confirmación muestra el comando, la ruta del programa y, en los agentes, el principio del brief.
+  - `t` en un agente externo permite ese agente con cualquier brief durante la sesión.
+  - `denegar = ["agente_externo(recon)"]` prohíbe ese agente y `permitir = ["agente_externo(recon)"]` lo deja sin preguntar. `delegar(recon)` en `denegar` también lo bloquea.
+  - Una regla con el nombre de una herramienta CLI, como `escaneo_puertos(*)`, se compara con el comando completo.
+- **Claves:** los programas no reciben las claves de panzuda. Si un agente necesita la suya, ponla en una variable de entorno y nómbrala en `entorno_pasar = ["RECON_API_KEY"]`. Nunca la pongas en `externo` ni en `comando`. Los valores que se pasan se ocultan en la consola y en las sesiones.
+- **Uso responsable:** declarar una herramienta de seguridad (por ejemplo `nmap`) no autoriza a usarla contra cualquier sistema. Úsala solo contra sistemas que tengas permiso para probar; el alcance obligatorio llegará en F8.
 
 ## Uso
 ```

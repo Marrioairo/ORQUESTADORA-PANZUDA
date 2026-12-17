@@ -99,25 +99,27 @@ class Regla:
         return self.sujeto in (herramienta.nombre, herramienta.categoria)
 
 
-def sujetos_validos() -> frozenset[str]:
+def sujetos_validos(extra: frozenset[str] = frozenset()) -> frozenset[str]:
+    """Categorías, herramientas integradas, delegar, agente_externo y ``extra`` (herramientas CLI, F5.5)."""
     from panzuda.herramientas import registro_completo
 
     # delegar no está en registro_completo (los sub-agentes no la reciben), pero admite reglas (F5 §2.2).
-    return frozenset(CATEGORIAS) | {h.nombre for h in registro_completo().todas()} | {"delegar"}
+    integradas = {h.nombre for h in registro_completo().todas()}
+    return frozenset(CATEGORIAS) | integradas | {"delegar", "agente_externo"} | extra
 
 
-def parsear_regla(texto: str) -> Regla:
+def parsear_regla(texto: str, extra: frozenset[str] = frozenset()) -> Regla:
     m = _REGLA.match(texto)
     if not m or not m.group(2).strip():
         raise ErrorReglas(f"regla inválida {texto!r}: usa herramienta(patrón) o categoría(patrón)")
-    if m.group(1) not in sujetos_validos():
-        validos = ", ".join(sorted(sujetos_validos()))
+    if m.group(1) not in sujetos_validos(extra):
+        validos = ", ".join(sorted(sujetos_validos(extra)))
         raise ErrorReglas(f"regla {texto!r}: '{m.group(1)}' no es una herramienta ni una categoría ({validos})")
     return Regla(m.group(1), m.group(2).strip(), texto.strip())
 
 
-def parsear_reglas(textos: list[str] | tuple[str, ...]) -> list[Regla]:
-    return [parsear_regla(t) for t in textos]
+def parsear_reglas(textos: list[str] | tuple[str, ...], extra: frozenset[str] = frozenset()) -> list[Regla]:
+    return [parsear_regla(t, extra) for t in textos]
 
 
 @dataclass
@@ -126,7 +128,7 @@ class Reglas:
     denegar: list[Regla] = field(default_factory=list)
 
 
-def cargar_reglas_proyecto(raiz: Path) -> tuple[list[Regla], list[str]]:
+def cargar_reglas_proyecto(raiz: Path, extra: frozenset[str] = frozenset()) -> tuple[list[Regla], list[str]]:
     """Lee ``.panzuda/permisos.toml``. Solo cuenta ``denegar``: el proyecto restringe, nunca amplía.
 
     Devuelve (reglas denegar, avisos). Un archivo ilegible se ignora con un aviso.
@@ -148,7 +150,7 @@ def cargar_reglas_proyecto(raiz: Path) -> tuple[list[Regla], list[str]]:
         try:
             if not isinstance(texto, str):
                 raise ErrorReglas(f"regla {texto!r}: debe ser un texto")
-            reglas.append(parsear_regla(texto))
+            reglas.append(parsear_regla(texto, extra))
         except ErrorReglas as e:
             avisos.append(f"{ruta}: se descarta {e}")
     if "permitir" in datos:
@@ -182,6 +184,15 @@ def comando_denegado(comando: str) -> str | None:
         if patron.search(normal):
             return motivo
     return None
+
+
+def _por_objetivo(regla: Regla, herramienta: Herramienta, objetivo: str | None, minusculas: bool) -> bool:
+    """Regla que nombra la herramienta (no su categoría) comparada con el objetivo (F5.5 §2.6)."""
+    if objetivo is None or regla.sujeto != herramienta.nombre:
+        return False
+    if minusculas:
+        return fnmatchcase(objetivo.lower(), regla.patron.lower())
+    return fnmatchcase(objetivo, regla.patron)
 
 
 class Politica:
@@ -233,7 +244,7 @@ class Politica:
         if sensibles:
             # Escribir un archivo de secretos nunca se autopermite: ni reglas, ni 't', ni automatico.
             return Decision.PREGUNTAR, f"'{sensibles[0]}' es un archivo sensible"
-        if self._permitido(herramienta, rutas, comando):
+        if self._permitido(herramienta, rutas, comando, herramienta.objetivo(args)):
             return Decision.PERMITIR, ""
         if self.objetivo_sesion(herramienta, args) in self._sesion:
             return Decision.PERMITIR, ""
@@ -308,12 +319,18 @@ class Politica:
             # denegar se compara sin distinguir mayúsculas: más restrictivo (PowerShell no las distingue).
             if not regla.aplica_a(herramienta):
                 continue
-            if self._coincide(regla, rutas, comando, minusculas=True) or (
-                # Sin rutas ni comando (delegar, F5 §2.2): el patrón se compara con el objetivo, p. ej. el rol.
-                objetivo is not None
-                and not rutas
-                and comando is None
-                and fnmatchcase(objetivo.lower(), regla.patron.lower())
+            if (
+                self._coincide(regla, rutas, comando, minusculas=True)
+                or (
+                    # Sin rutas ni comando (delegar, F5 §2.2): el patrón se compara con el objetivo, p. ej. el rol.
+                    objetivo is not None
+                    and not rutas
+                    and comando is None
+                    and fnmatchcase(objetivo.lower(), regla.patron.lower())
+                )
+                # Regla por nombre de una herramienta con objetivo (agente_externo, F5.5 §2.6): el objetivo
+                # manda aunque haya comando. Se añade a lo anterior (F5 n1: lectura(*) sigue bloqueando delegar).
+                or _por_objetivo(regla, herramienta, objetivo, minusculas=True)
             ):
                 return f"la regla denegar {regla.texto} lo prohíbe"
         if comando is not None:
@@ -322,7 +339,13 @@ class Politica:
                 return f"comando en la lista de denegados por defecto ({motivo})"
         return ""
 
-    def _permitido(self, herramienta: Herramienta, rutas: list[str], comando: str | None) -> bool:
+    def _permitido(
+        self, herramienta: Herramienta, rutas: list[str], comando: str | None, objetivo: str | None = None
+    ) -> bool:
+        # Antes del filtro de comando simple (F5.5 m-A): `permitir agente_externo(recon)` es una decisión
+        # explícita del usuario sobre ese agente, sea cual sea su argv (modo argumento, rutas con '\\').
+        if any(_por_objetivo(r, herramienta, objetivo, minusculas=False) for r in self.reglas.permitir):
+            return True
         if comando is not None and not es_comando_simple(comando):
             return False  # encadenamientos, redirecciones, variables…: siempre se pregunta
         if comando is None and not rutas:

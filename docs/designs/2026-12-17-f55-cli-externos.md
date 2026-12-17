@@ -379,3 +379,18 @@ Veredicto: B1, B2 y M1–M4 quedan resueltos y no hay Blocker ni Major nuevos. L
 | Nits | | Un nombre que ya acaba en `.exe` o `.com` se prueba tal cual. Una regla por nombre de una herramienta CLI se compara con el comando completo (documentado en §2.4). El brief va en UTF-8. Salida vacía: `(sin salida)`. Si el usuario deniega un agente externo, el `ErrorHerramienta` incluye su motivo |
 
 Pruebas añadidas por esta ronda: 29 en los dos modos y con `\`; regresión F5 n1; enlace simbólico; entrada del PATH saltada; Windows `x.bat.`, `x.cmd ` y ruta sin extensión; `entorno_pasar` en minúsculas; Ctrl+C con la confirmación de un hermano abierta.
+
+## 6.2 Revisión Goldfish de la diff
+
+Veredicto: sin Blocker ni Major. Resoluciones:
+
+| Id | Hallazgo | Resolución |
+|---|---|---|
+| m1 | Un valor con guion inicial llegaba a la confirmación con el comando plantilla | Sin `guion`, el esquema envía `^(?!-)(?:<patron>)$`: `validar` lo rechaza antes de la política. Prueba en modo `preguntar` sin preguntas (verificada por mutación) |
+| m2 | La ruta mostrada en la confirmación de un agente externo se resolvía otra vez | Mientras la llamada está en curso, `herramienta_externa` devuelve la herramienta ya preparada, con la ruta que se ejecuta. Prueba (verificada por mutación). Herramientas CLI: TOCTOU aceptado y comentado (las dos resoluciones excluyen el proyecto) |
+| m3 | Las denegaciones del camino externo podían pintarse sobre la pregunta de un hermano | `_esperar_pregunta` antes de devolver la denegación |
+| m4 | Las pruebas de `entorno_pasar` no comprobaban que el valor llegaba, ni la exclusión por `variables_protegidas()` | El programa imprime las tres variables y la prueba exige `VARS None None <REDACTADO>`, con un perfil cuyo `clave_env` no casa con ningún patrón por defecto |
+| m5 | `CancelledError` suprimido en el `finally` del ejecutor | Ya no se suprime |
+| m6 | La prueba no comprobaba la serialización de las confirmaciones | Prueba nueva con un detector de solapamiento y dos agentes externos |
+| m7 | `ejecutar_comando` lanza `powershell.exe` por nombre en Windows (anterior a F5.5) | Fuera de alcance: tarea aparte |
+| Nits | `C:x.exe` y rutas UNC; mensaje cuando se salta un programa del proyecto; `cwd` inexistente; la vista previa ignoraba su argumento | Se rechazan `:` en nombres desnudos y las rutas UNC; el error explica qué entrada se saltó y por qué; el mensaje menciona el directorio de trabajo; la vista previa usa el brief de sus argumentos |
