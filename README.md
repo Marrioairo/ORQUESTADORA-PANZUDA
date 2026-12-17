@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F5.5: agentes externos y herramientas CLI.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código.
+**Fase F5.6: cliente MCP (Burp Suite incluido).** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda.
 
 | Fase | Contenido |
 |---|---|
@@ -23,6 +23,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F4.6 | Cadena con todos los proveedores y espera cuando fallan todos |
 | F5 | Orquestador de sub-agentes (planificador, trabajador y revisor Goldfish) |
 | F5.5 | Agentes externos por CLI y herramientas CLI declarativas |
+| F5.6 | Cliente MCP por stdio (Burp Suite vía el proxy stdio de PortSwigger) |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -89,6 +90,24 @@ Reglas de seguridad:
   - Una regla con el nombre de una herramienta CLI, como `escaneo_puertos(*)`, se compara con el comando completo.
 - **Claves:** los programas no reciben las claves de panzuda. Si un agente necesita la suya, ponla en una variable de entorno y nómbrala en `entorno_pasar = ["RECON_API_KEY"]`. Nunca la pongas en `externo` ni en `comando`. Los valores que se pasan se ocultan en la consola y en las sesiones.
 - **Uso responsable:** declarar una herramienta de seguridad (por ejemplo `nmap`) no autoriza a usarla contra cualquier sistema. Úsala solo contra sistemas que tengas permiso para probar; el alcance obligatorio llegará en F8.
+
+### Servidores MCP (y Burp Suite)
+- **Qué es:** `[mcp.<servidor>]` declara un servidor MCP que panzuda lanza por **stdio** al arrancar. Sus herramientas aparecen como `<servidor>__<herramienta>` (por ejemplo `burp__send_http1_request`), con la etiqueta `(ejecucion, mcp)` en `/tools`. Solo se usan sus herramientas; los recursos, prompts y transportes HTTP llegarán más adelante.
+- **Burp Suite:** instala la extensión **MCP Server** de PortSwigger desde la BApp Store. Sirve MCP en `http://127.0.0.1:9876` y trae un proxy stdio, `mcp-proxy-all.jar`, que la extensión extrae con su opción de instalador. Configura:
+
+  ```toml
+  [mcp.burp]
+  comando = ["java", "-jar", "C:/Burp/mcp-proxy-all.jar", "--sse-url", "http://127.0.0.1:9876"]
+  excluir = ["set_*"]        # oculta, por si acaso, las que cambian la configuración
+  ```
+
+  Burp debe estar abierto con la extensión activa antes de arrancar panzuda; si no, queda un aviso y se reintenta con `/mcp conectar burp`. Con la JVM de Windows, si ves caracteres raros, añade `"-Dstdout.encoding=UTF-8"` tras `java` (no comprobado con el proxy real). Deja desactivadas en la extensión las herramientas que editan la configuración de Burp.
+- **Programa y directorio:** el programa se resuelve como en las herramientas CLI (nunca dentro del proyecto, ni a través de un enlace como `.venv/bin/python` del proyecto). Ningún argumento puede apuntar al proyecto. El servidor arranca en `directorio`, si lo das (ruta absoluta), o en el directorio del programa, **nunca en el proyecto**: así un repositorio no puede cambiar lo que hace `npx`, `uv` o `python -m`. Tampoco hereda del `PATH` los directorios del proyecto (por ejemplo, un `.venv` activado) ni `VIRTUAL_ENV`, `PYTHONPATH` o `NODE_PATH` que apunten a él. Si el servidor necesita el proyecto, pásaselo por argumento. Si arrancas panzuda en tu carpeta personal, los servidores no se conectan solos: usa `/mcp conectar <servidor>`.
+- **Opciones:** `timeout_s` (por llamada, 120 por defecto), `arranque_s` (30), `auto = false` (solo con `/mcp conectar`), `entorno_pasar`, `incluir` y `excluir` (patrones), `lectura` y `directorio`. `/mcp` muestra el estado, el programa, las herramientas y los últimos errores del servidor.
+- **Permisos:** por defecto todas son de `ejecucion`, así que preguntan. `t` permite **esa llamada con esos argumentos** durante la sesión, no la herramienta con cualquier argumento. Las reglas usan el **servidor** como sujeto y el nombre remoto como patrón: `permitir = ["burp(get_proxy_*)"]`, `denegar = ["burp(send_*)"]`, o `denegar = ["burp(*)"]` en `.panzuda/permisos.toml` del proyecto. `denegar = ["ejecucion(...)"]` también las alcanza; `permitir = ["ejecucion(...)"]`, no.
+- **Cuidado con `lectura`:** una herramienta en `lectura = [...]` no pregunta nunca, ni en `solo_lectura`. El historial del proxy de Burp contiene cookies, tokens y credenciales del sitio que pruebas: marcarlo como `lectura` lo envía al proveedor del modelo sin preguntarte.
+- **Contenido ajeno:** las descripciones, esquemas y resultados vienen del servidor. Se recortan, se limpian de caracteres de control y las descripciones llevan delante `[MCP <servidor>]`, pero pueden intentar darle instrucciones al modelo. Revisa lo que confirmas.
+- **Límites:** 100 herramientas por servidor y esquemas de hasta 16 KB; con más de 128 herramientas en total, algunos proveedores (OpenAI) fallan, así que filtra con `incluir`/`excluir`. En `-p` se conectan los servidores con `auto = true` y se cierran al terminar.
 
 ## Uso
 ```

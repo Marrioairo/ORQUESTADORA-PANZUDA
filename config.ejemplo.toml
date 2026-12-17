@@ -130,3 +130,17 @@ tipo = "entero"
 minimo = 1
 maximo = 1000
 defecto = 100
+
+# Servidores MCP por stdio (F5.6). Sus herramientas se llaman <servidor>__<herramienta> y por defecto
+# preguntan (categoría ejecucion). Reglas por servidor: permitir = ["burp(get_*)"], denegar = ["burp(*)"].
+# Burp Suite: extensión "MCP Server" de PortSwigger (BApp Store) + su proxy stdio mcp-proxy-all.jar.
+# Burp debe estar abierto antes de arrancar panzuda (si no: /mcp conectar burp).
+# [mcp.burp]
+# comando = ["java", "-jar", "C:/Burp/mcp-proxy-all.jar", "--sse-url", "http://127.0.0.1:9876"]
+# excluir = ["set_*"]          # oculta las que cambian la configuración de Burp
+# timeout_s = 120              # por llamada
+# arranque_s = 30
+# auto = true                  # false: solo con /mcp conectar burp
+# directorio = "C:/Burp"       # cwd del servidor (absoluto, fuera del proyecto); por defecto, el del programa
+# lectura = []                 # ¡CUIDADO! lo que pongas aquí no pregunta nunca: el historial del proxy
+#                              # tiene cookies y tokens del objetivo y se enviaría al proveedor sin preguntar.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -15,6 +16,7 @@ from panzuda.herramientas import Herramienta
 from panzuda.herramientas.rutas import ES_WINDOWS, Confinamiento, FueraDelDirectorio, coincide_ruta, es_sensible
 
 CATEGORIAS = ("lectura", "escritura", "ejecucion")
+MAX_CLAVE_SESION = 4096  # argumentos JSON de la opción 't' de una herramienta MCP (F5.6 §2.4)
 _REGLA = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\((.*)\)\s*$", re.DOTALL)
 
 # Lista blanca de caracteres para que una regla `permitir` de comando se aplique (spec §6.2).
@@ -96,7 +98,9 @@ class Regla:
     texto: str
 
     def aplica_a(self, herramienta: Herramienta) -> bool:
-        return self.sujeto in (herramienta.nombre, herramienta.categoria)
+        return self.sujeto in (herramienta.nombre, herramienta.categoria) or (
+            herramienta.grupo is not None and self.sujeto == herramienta.grupo
+        )
 
 
 def sujetos_validos(extra: frozenset[str] = frozenset()) -> frozenset[str]:
@@ -187,8 +191,11 @@ def comando_denegado(comando: str) -> str | None:
 
 
 def _por_objetivo(regla: Regla, herramienta: Herramienta, objetivo: str | None, minusculas: bool) -> bool:
-    """Regla que nombra la herramienta (no su categoría) comparada con el objetivo (F5.5 §2.6)."""
-    if objetivo is None or regla.sujeto != herramienta.nombre:
+    """Regla que nombra la herramienta o su servidor MCP (no su categoría), comparada con el objetivo.
+
+    F5.5 §2.6 (agente_externo) y F5.6 §2.4: el objetivo de una herramienta MCP es su nombre remoto.
+    """
+    if objetivo is None or regla.sujeto not in (herramienta.nombre, herramienta.grupo):
         return False
     if minusculas:
         return fnmatchcase(objetivo.lower(), regla.patron.lower())
@@ -260,6 +267,10 @@ class Politica:
                 return None
             return herramienta.nombre, comando
         rutas, fuera = self._rutas(herramienta, args)
+        if not rutas and not fuera and herramienta.objetivo(args) is not None:
+            # Herramientas MCP (F5.6 §2.4): exactamente esta llamada, con estos argumentos.
+            clave = json.dumps(args, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
+            return None if len(clave) > MAX_CLAVE_SESION else (herramienta.nombre, clave)
         if fuera or len(rutas) != 1 or es_sensible(rutas[0], self._windows):
             return None
         ruta = rutas[0].casefold() if self._windows else rutas[0]
@@ -286,7 +297,10 @@ class Politica:
         lineas.append(
             "denegar (por defecto): borrados recursivos de la raíz o del perfil, formatear discos, git push --force"
         )
-        lineas += [f"permitido en esta sesión: {h}({o})" for h, o in sorted(self._sesion)]
+        # Las claves de MCP llevan hasta 4 KB de argumentos JSON: se recortan (F5.6 n-B).
+        lineas += [
+            f"permitido en esta sesión: {h}({o if len(o) <= 200 else o[:200] + '…'})" for h, o in sorted(self._sesion)
+        ]
         return lineas
 
     # --- Internos ----------------------------------------------------------------

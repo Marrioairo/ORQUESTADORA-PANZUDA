@@ -45,8 +45,10 @@ class Herramienta:
     objetivo: Callable[[dict[str, Any]], str | None] = field(default=lambda _a: None)
     # Varias llamadas paralelas del mismo paso se ejecutan a la vez (F5 §2.5).
     paralela: bool = False
-    # De dónde sale: "integrada" o "cli" (herramientas declaradas en [herramientas_cli], F5.5 §2.4).
+    # De dónde sale: "integrada", "cli" (herramientas declaradas en [herramientas_cli], F5.5 §2.4) o "mcp".
     origen: str = "integrada"
+    # Servidor MCP del que viene (F5.6 §2.4): las reglas pueden nombrarlo como sujeto.
+    grupo: str | None = None
 
     def esquema(self) -> dict[str, Any]:
         return {"nombre": self.nombre, "descripcion": self.descripcion, "parametros": self.parametros}
@@ -62,6 +64,10 @@ class Registro:
         if h.nombre in self._h:
             raise ValueError(f"herramienta duplicada: {h.nombre}")
         self._h[h.nombre] = h
+
+    def quitar_grupo(self, grupo: str) -> None:
+        """Quita las herramientas de un servidor MCP (F5.6 §2.5)."""
+        self._h = {n: h for n, h in self._h.items() if h.grupo != grupo}
 
     def obtener(self, nombre: str) -> Herramienta | None:
         return self._h.get(nombre)

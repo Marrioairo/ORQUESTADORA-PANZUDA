@@ -137,6 +137,15 @@ def _ejecutable(ruta: Path, windows: bool) -> bool:
     return ruta.is_file() and (windows or os.access(ruta, os.X_OK))
 
 
+def _dentro(confinamiento: Confinamiento, ruta: Path) -> bool:
+    """El programa o su directorio (con enlaces resueltos) están en la raíz (F5.6 MA-1bis).
+
+    Un ``proyecto/.venv/bin/python`` enlazado a un intérprete de fuera leería ``pyvenv.cfg`` y
+    ``site-packages`` del proyecto: se mira también la ruta real del directorio que lo contiene.
+    """
+    return confinamiento.contiene(ruta.resolve()) or confinamiento.contiene(ruta.parent.resolve())
+
+
 def resolver_programa(programa: str, *, path: str, raiz: Path, windows: bool = ES_WINDOWS) -> str:
     """Ruta del programa que se ejecutará. Nunca dentro de ``raiz`` (comparando la ruta real)."""
     confinamiento = Confinamiento(raiz, windows)
@@ -144,7 +153,7 @@ def resolver_programa(programa: str, *, path: str, raiz: Path, windows: bool = E
         ruta = Path(programa)
         if not _ejecutable(ruta, windows):
             raise ErrorHerramienta(f"no se encontró el programa '{programa}' (o no es ejecutable).")
-        if confinamiento.contiene(ruta.resolve()):
+        if _dentro(confinamiento, ruta):
             raise ErrorHerramienta(
                 f"el programa '{programa}' está dentro del directorio de trabajo, donde el modelo puede escribir; "
                 "instálalo fuera del proyecto."
@@ -158,7 +167,7 @@ def resolver_programa(programa: str, *, path: str, raiz: Path, windows: bool = E
             ruta = Path(entrada) / nombre
             if not _ejecutable(ruta, windows):
                 continue
-            if confinamiento.contiene(ruta.resolve()):
+            if _dentro(confinamiento, ruta):
                 saltados.append(str(ruta))  # dentro del directorio de trabajo: se salta y se sigue (m-C)
                 continue
             return str(ruta)

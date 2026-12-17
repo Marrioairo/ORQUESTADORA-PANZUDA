@@ -7,9 +7,12 @@ import contextlib
 import sys
 from typing import Any, TextIO
 
+from rich.markup import escape
+
 from panzuda.config import ErrorConfig
 from panzuda.mensajes import ErrorProveedor
-from panzuda.repl import Estado, Pintor, avisar_contexto, mostrar_error
+from panzuda.proveedores import Provider
+from panzuda.repl import Estado, Pintor, avisar_contexto, mostrar_error, visible
 
 EXIT_OK = 0
 EXIT_TAREA = 1
@@ -58,6 +61,19 @@ async def ejecutar(estado: Estado, tarea: str, salida: TextIO, timeout: float | 
     except ErrorConfig as e:
         mostrar_error(c, estado.redactor, e)
         return EXIT_CONFIG
+    # F5.6 §2.5: antes de opciones() (en solo_lectura, registro_activo se construye ahí) y cerrando en
+    # un finally dentro de asyncio.run. --timeout cuenta solo el turno; el arranque lo acota arranque_s.
+    try:
+        if estado.config.mcp:
+            for aviso in await estado.conectar_mcp():
+                c.print(f"[yellow]Aviso:[/] {escape(visible(estado.redactor(aviso)))}", highlight=False)
+        return await _turno(estado, proveedor, tarea, salida, timeout)
+    finally:
+        await estado.cerrar_mcp()
+
+
+async def _turno(estado: Estado, proveedor: Provider, tarea: str, salida: TextIO, timeout: float | None) -> int:
+    c = estado.consola
     pintor = Pintor(c, estado.redactor, mostrar_texto=False)
     coro = estado.conversacion.turno(proveedor, estado.modelo, tarea, pintor, estado.opciones())
     tarea_turno = asyncio.ensure_future(coro)
