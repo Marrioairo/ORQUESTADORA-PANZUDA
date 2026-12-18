@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from panzuda import __version__
+from panzuda.alcance import NoReconocible, extraer_libre
 from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
 from panzuda.herramientas.cli import (
     RESERVADOS,
@@ -67,7 +68,20 @@ MAX_NOMBRE = 64
 _CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 # Variables que hacen que un intérprete cargue código de un directorio (F5.6 §3, Goldfish de la diff M2).
 _VARIABLES_DE_CARGA = ("VIRTUAL_ENV", "PYTHONPATH", "NODE_PATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE")
-_CLAVES = {"comando", "timeout_s", "arranque_s", "auto", "entorno_pasar", "lectura", "incluir", "excluir", "directorio"}
+_CLAVES = {
+    "comando",
+    "timeout_s",
+    "arranque_s",
+    "auto",
+    "entorno_pasar",
+    "lectura",
+    "incluir",
+    "excluir",
+    "directorio",
+    "red",
+    "objetivos",
+    "cuerpo",
+}
 
 
 # --- Configuración (§2.1) ---------------------------------------------------------------------
@@ -85,6 +99,13 @@ class DeclaracionMcp:
     incluir: tuple[str, ...] = ("*",)
     excluir: tuple[str, ...] = ()
     directorio: str | None = None
+    red: tuple[str, ...] = ()  # F8 §2.2: patrones de herramientas remotas de red
+    objetivos: frozenset[str] = frozenset()  # claves de argumentos que son objetivos
+    red_declarada: bool = False  # si la config trae 'red' (aunque sea vacía)
+    cuerpo: frozenset[str] = frozenset()  # claves con mensajes HTTP enteros: solo Host y destino (§6.9)
+
+    def es_de_red(self, remota: str) -> bool:
+        return any(fnmatchcase(remota, p) for p in self.red)
 
 
 def _lista_textos(tabla: dict[str, Any], clave: str, defecto: tuple[str, ...]) -> tuple[str, ...]:
@@ -127,6 +148,7 @@ def leer_declaracion_mcp(
     directorio = tabla.get("directorio")
     if directorio is not None and (not isinstance(directorio, str) or not _es_absoluta(directorio, ES_WINDOWS)):
         raise ErrorPlantilla("'directorio' debe ser una ruta absoluta.")
+    red, objetivos, cuerpo = _leer_red(tabla)
     return DeclaracionMcp(
         nombre=nombre,
         comando=tuple(comando),
@@ -138,7 +160,121 @@ def leer_declaracion_mcp(
         incluir=_lista_textos(tabla, "incluir", ("*",)),
         excluir=_lista_textos(tabla, "excluir", ()),
         directorio=directorio,
+        red=red,
+        objetivos=frozenset(objetivos),
+        red_declarada="red" in tabla,
+        cuerpo=frozenset(cuerpo),
     )
+
+
+def _leer_red(tabla: dict[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """'red', 'objetivos' y 'cuerpo' (F8 §2.2, §6.9)."""
+    for clave in ("red", "objetivos", "cuerpo"):
+        valor = tabla.get(clave, [])
+        if not isinstance(valor, list) or not all(isinstance(e, str) and e for e in valor):
+            raise ErrorPlantilla(f"'{clave}' debe ser una lista de textos.")
+    red = tuple(tabla.get("red", []))
+    objetivos = tuple(tabla.get("objetivos", []))
+    if red and not objetivos:
+        raise ErrorPlantilla("con 'red', 'objetivos' debe nombrar al menos una clave de argumento.")
+    if objetivos and not red:
+        raise ErrorPlantilla("'objetivos' solo se admite con 'red' no vacía.")
+    cuerpo = tuple(tabla.get("cuerpo", []))
+    if cuerpo and not red:
+        raise ErrorPlantilla("'cuerpo' solo se admite con 'red' no vacía.")
+    return red, objetivos, cuerpo
+
+
+_CABECERA_HOST = re.compile(r"^[ \t]*(?:host|:?authority)[ \t]*:[ \t]*(\S+)", re.IGNORECASE | re.MULTILINE)
+_CLAVES_HOST = frozenset({"host", ":authority", "authority"})
+# Línea de petición con destino en forma absoluta o de autoridad: 'GET http://x/ HTTP/1.1', 'CONNECT x:443 HTTP/1.1'.
+# Con versión HTTP/ y destino absoluto ('://') o de autoridad (host:puerto), cualquier token vale de método: Go
+# net/http acepta 'get' o 'G.ET' y la forma absoluta manda sobre Host (§6.12). Con otros destinos versionados y en la
+# forma sin versión (HTTP/0.9), método en mayúsculas (GET, M-SEARCH…): una línea del cuerpo ('Visita https://…',
+# 'we support HTTP/2') no abre una petición (§6.11).
+_TOKEN = r"[!#$%&'*+.^_`|~0-9A-Za-z-]+"
+_LINEA_PETICION = re.compile(
+    rf"^[ \t]*(?:{_TOKEN}[ \t]+((?i:[a-z][a-z0-9+.-]*)://\S+|[^\s/*@]+:\d+)[ \t]+(?i:HTTP)/"
+    r"|[A-Z][A-Z_-]*[ \t]+(?:([^\s/*]\S*)[ \t]+(?i:HTTP)/|((?i:[a-z][a-z0-9+.-]*)://\S+)[ \t]*$))",
+    re.MULTILINE,
+)
+# Sin cuantificador perezoso ante '$' (era cuadrático con rachas de espacios, §6.11): se recorta en Python.
+_CABECERA_HOST_LINEA = re.compile(r"^[ \t]*(?:host|:?authority)[ \t]*:([^\n]*)", re.IGNORECASE | re.MULTILINE)
+
+
+def objetivos_mcp(args: dict[str, Any], claves: frozenset[str], cuerpo: frozenset[str] = frozenset()) -> list[str]:
+    """Objetivos de una llamada MCP de red (F8 §2.2). Lanza ErrorHerramienta.
+
+    En las claves de ``cuerpo`` (mensajes HTTP enteros, §6.9) solo cuentan las cabeceras Host/:authority y el
+    destino de la línea de petición: las URL de terceros del cuerpo (xmlns, Referer, enlaces) no abren conexiones.
+    """
+    salida: list[str] = []
+
+    def mensaje_http(texto: str) -> None:
+        # '\r' suelto también separa líneas, y el plegado obsoleto (obs-fold) une la línea siguiente (§6.10).
+        lineas = re.sub(r"\n[ \t]+", " ", texto.replace("\r\n", "\n").replace("\r", "\n"))
+        salida.extend(m.group(1) or m.group(2) or m.group(3) for m in _LINEA_PETICION.finditer(lineas))
+        salida.extend(v for m in _CABECERA_HOST_LINEA.finditer(lineas) if (v := m.group(1).strip(" \t")))
+
+    def cuerpo_http(valor: object, profundidad: int) -> None:
+        """Claves 'cuerpo': mensajes HTTP en texto o cabeceras en objeto (send_http2_request, §6.10)."""
+        if profundidad > MAX_PROFUNDIDAD:
+            raise ErrorHerramienta("argumentos demasiado anidados")
+        if isinstance(valor, str):
+            mensaje_http(valor)
+        elif isinstance(valor, list):
+            for v in valor:
+                cuerpo_http(v, profundidad + 1)
+        elif isinstance(valor, dict):
+            for k, v in valor.items():
+                if str(k).lower() in _CLAVES_HOST:
+                    objetivo(v, str(k), profundidad + 1)
+                else:
+                    cuerpo_http(v, profundidad + 1)
+
+    def libre(texto: str) -> None:
+        try:
+            salida.extend(extraer_libre(texto))
+        except NoReconocible as e:
+            raise ErrorHerramienta(str(e)) from None
+        salida.extend(m.group(1) for m in _CABECERA_HOST.finditer(texto))
+
+    def objetivo(valor: object, clave: str, profundidad: int) -> None:
+        if profundidad > MAX_PROFUNDIDAD:
+            raise ErrorHerramienta("argumentos demasiado anidados")
+        if isinstance(valor, str):
+            salida.append(valor)
+        elif isinstance(valor, list):
+            for v in valor:
+                objetivo(v, clave, profundidad + 1)
+        elif isinstance(valor, dict):
+            for k, v in valor.items():
+                salida.append(str(k))  # bajo una clave de objetivos, también las claves son objetivos (§6.9)
+                objetivo(v, clave, profundidad + 1)
+        else:
+            raise ErrorHerramienta(f"objetivo no textual en '{clave}'")
+
+    def visitar(valor: object, profundidad: int) -> None:
+        if profundidad > MAX_PROFUNDIDAD:
+            raise ErrorHerramienta("argumentos demasiado anidados")
+        if isinstance(valor, str):
+            libre(valor)
+        elif isinstance(valor, list):
+            for v in valor:
+                visitar(v, profundidad + 1)
+        elif isinstance(valor, dict):
+            for k, v in valor.items():
+                clave = str(k)
+                libre(clave)
+                if clave in claves or clave.lower() in _CLAVES_HOST:
+                    objetivo(v, clave, profundidad + 1)
+                elif clave in cuerpo:
+                    cuerpo_http(v, profundidad + 1)
+                else:
+                    visitar(v, profundidad + 1)
+
+    visitar(args, 0)
+    return list(dict.fromkeys(salida))
 
 
 # --- Cliente (§2.2) ---------------------------------------------------------------------------
@@ -668,6 +804,7 @@ def _herramienta(
         objetivo=lambda _a: remota,
         origen="mcp",
         grupo=decl.nombre,
+        objetivos_red=(lambda a: objetivos_mcp(a, decl.objetivos, decl.cuerpo)) if decl.es_de_red(remota) else None,
     )
 
 

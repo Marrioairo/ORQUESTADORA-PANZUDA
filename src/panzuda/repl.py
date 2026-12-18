@@ -17,6 +17,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from panzuda import sesiones
+from panzuda.alcance import Alcance, ErrorAlcance, RegistroHuellas, cargar_alcance, ruta_huellas
 from panzuda.config import (
     MODOS_PERMISOS,
     Config,
@@ -37,6 +38,7 @@ from panzuda.contexto import (
     inicios_de_turno,
 )
 from panzuda.conversacion import (
+    AvisoEvidencia,
     Confirmador,
     Conversacion,
     EjecucionHerramienta,
@@ -45,6 +47,7 @@ from panzuda.conversacion import (
     ResultadoTurno,
     sistema,
 )
+from panzuda.evidencias import Evidencias
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
 from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
 from panzuda.herramientas.rutas import Confinamiento
@@ -75,6 +78,9 @@ Comandos:
   /agentes                   roles de sub-agente para delegar: modelo, herramientas y pasos
   /mcp                       servidores MCP: estado, programa, herramientas y últimos errores
   /mcp conectar <servidor>   (re)conecta un servidor MCP y vuelve a leer sus herramientas
+  /alcance                   alcance de las pruebas de seguridad: autorización, ventana y objetivos
+  /alcance cargar <ruta>     carga un archivo de alcance (fuera del proyecto); /alcance quitar lo quita
+  /evidencias                registro de evidencias de las herramientas de red y su verificación
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -121,6 +127,8 @@ class Estado:
         self.confirmar = confirmar
         # Pregunta libre en la consola (p. ej. confirmar el paso a automatico); la fija bucle().
         self.preguntar: Callable[[str], Awaitable[str]] | None = None
+        # Alcance cuya huella cambió y que bucle() pide confirmar antes de activarlo (F8 §2.1).
+        self.alcance_pendiente: Alcance | None = None
         self.arrancados: dict[str, subprocess.Popen[bytes]] = {}
         self.consola = consola
         self.redactor = Redactor()
@@ -447,6 +455,31 @@ class Estado:
             return vista, None
         return vista, lambda: self.politica.recordar(herramienta, argumentos)
 
+    # --- Alcance (F8 §2.1, §2.8) ---------------------------------------------------------------
+
+    def preparar_alcance(self, ruta: Path) -> tuple[Alcance, str]:
+        """Lee y valida el archivo; devuelve el alcance y "primera", "igual" o "cambiada". Lanza ErrorAlcance."""
+        alcance = cargar_alcance(ruta, self.confinamiento.raiz, _dir_datos())
+        registro = RegistroHuellas(ruta_huellas())
+        situacion = registro.estado(alcance)
+        if registro.aviso:
+            self.consola.print(f"[yellow]Aviso:[/] {escape(registro.aviso)}")
+        return alcance, situacion
+
+    def activar_alcance(self, alcance: Alcance) -> None:
+        """Activa el alcance con un registro de evidencias nuevo y lo anota como aceptado."""
+        try:
+            RegistroHuellas(ruta_huellas()).aceptar(alcance)
+        except OSError as e:
+            self.consola.print(f"[yellow]Aviso:[/] no se pudo guardar la huella del alcance: {escape(str(e))}")
+        self.politica.alcance = alcance
+        self.politica.evidencias = Evidencias(_dir_datos() / "evidencias", alcance, self.redactor)
+        self.consola.print(f"Evidencias en {escape(str(self.politica.evidencias.ruta))}")
+
+    def quitar_alcance(self) -> None:
+        self.politica.alcance = None
+        self.politica.evidencias = None
+
     def opciones(self) -> OpcionesAgente:
         modo = self.config.perfiles[self.perfil].herramientas if self.perfil else "nativo"
         return OpcionesAgente(
@@ -509,6 +542,9 @@ class Pintor:
             self._cambiar(None)
             marca = "[green]  ✓[/]" if evento.ok else "[red]  ✗[/]"
             self._c.print(f"{marca} [dim]{_seguro(self._r, evento.resumen)}[/]", emoji=False)
+        elif isinstance(evento, AvisoEvidencia):
+            self._cambiar(None)
+            self._c.print(f"[yellow]Aviso: {_seguro(self._r, evento.texto)}[/]", emoji=False)
         elif isinstance(evento, EsperaProveedor):
             self._cambiar(None)
             e = evento.error
@@ -681,11 +717,106 @@ async def comando(estado: Estado, linea: str) -> bool:
             _cmd_agentes(estado)
         elif nombre == "/mcp":
             await _cmd_mcp(estado, args)
+        elif nombre == "/alcance":
+            await _cmd_alcance(estado, linea.strip().split(maxsplit=2)[1:])
+        elif nombre == "/evidencias":
+            _cmd_evidencias(estado)
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
         mostrar_error(c, estado.redactor, e)
     return True
+
+
+AVISO_SIN_RED = "sin marca de red: sus herramientas no pasan por el alcance (declara red = [] o red = [...])"
+
+
+def _resumen_alcance(estado: Estado, alcance: Alcance) -> None:
+    c = estado.consola
+    vigente = alcance.motivo_ventana(estado.politica.reloj()) is None
+    c.print(f"Alcance [bold]{escape(alcance.nombre)}[/] ({'vigente' if vigente else 'fuera de ventana'})")
+    c.print(f"  autorización: {_seguro(estado.redactor, alcance.autorizacion)}")
+    c.print(f"  ventana: {alcance.inicio.isoformat()} … {alcance.fin.isoformat()}")
+    for clave, entradas in (("incluir", alcance.incluir), ("excluir", alcance.excluir)):
+        resto = f" (y {len(entradas) - 50} más)" if len(entradas) > 50 else ""
+        c.print(f"  {clave}: {escape(', '.join(entradas[:50]) or '(nada)')}{resto}")
+    c.print(f"  archivo: {escape(str(alcance.ruta))} · huella {alcance.huella[:16]}…")
+    ev = estado.politica.evidencias
+    if ev is not None and ev.alcance is alcance:
+        c.print(f"  evidencias: {escape(str(ev.ruta))}")
+    for nombre, decl in estado.config.mcp.items():
+        if not decl.red_declarada:
+            c.print(f"  [yellow]MCP {escape(nombre)}: {escape(AVISO_SIN_RED)}[/]")
+
+
+async def _cmd_alcance(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    if not args:
+        alcance = estado.politica.alcance
+        if alcance is None:
+            c.print("No hay alcance cargado: las herramientas de red están denegadas. Usa /alcance cargar <ruta>.")
+        else:
+            _resumen_alcance(estado, alcance)
+        return
+    if args[0] == "quitar" and len(args) == 1:
+        estado.quitar_alcance()
+        c.print("Alcance quitado: las herramientas de red quedan denegadas.")
+        return
+    if args[0] != "cargar" or len(args) != 2:
+        c.print("Uso: /alcance | /alcance cargar <ruta> | /alcance quitar")
+        return
+    try:
+        alcance, situacion = estado.preparar_alcance(Path(args[1]))
+    except ErrorAlcance as e:
+        mostrar_error(c, estado.redactor, f"alcance: {e}")
+        return
+    if not await confirmar_alcance(estado, alcance, situacion):
+        c.print("Alcance no cargado.")
+        return
+    estado.activar_alcance(alcance)
+
+
+def mostrar_carga_alcance(estado: Estado, alcance: Alcance, situacion: str) -> bool:
+    """Resumen y aviso de huella. Devuelve True si se puede activar sin preguntar."""
+    c = estado.consola
+    _resumen_alcance(estado, alcance)
+    if situacion == "primera":
+        c.print("[yellow]Aviso:[/] primera carga de este archivo de alcance.")
+    elif situacion == "cambiada":
+        c.print("[yellow]Aviso:[/] el archivo de alcance cambió desde la última carga aceptada.")
+    return situacion != "cambiada"
+
+
+async def confirmar_alcance(estado: Estado, alcance: Alcance, situacion: str) -> bool:
+    """Muestra el resumen y, si la huella cambió, pide confirmación (F8 §2.1)."""
+    if mostrar_carga_alcance(estado, alcance, situacion):
+        return True
+    if estado.preguntar is None:
+        return False
+    respuesta = await estado.preguntar("¿Activar este alcance? [s/N] ")
+    return respuesta.strip().lower() in ("s", "si", "sí", "y", "yes")
+
+
+def _cmd_evidencias(estado: Estado) -> None:
+    c = estado.consola
+    ev = estado.politica.evidencias
+    if ev is None:
+        c.print("No hay alcance cargado, así que no hay registro de evidencias.")
+        return
+    if not ev.ruta.exists():
+        c.print(f"Registro: {escape(str(ev.ruta))} (todavía sin líneas)")
+        return
+    try:
+        lineas = [x for x in ev.ruta.read_bytes().split(b"\n") if x]
+    except OSError as e:
+        c.print(f"[red]No se puede leer {escape(str(ev.ruta))}:[/] {escape(e.strerror or str(e))}")
+        return
+    c.print(f"Registro: {escape(str(ev.ruta))} ({len(lineas)} líneas)")
+    errores = ev.comprobar()
+    if not errores:
+        c.print("[green]Cadena verificada: sin errores.[/]")
+    for error in errores:
+        c.print(f"  [red]✗[/] {escape(error)}")
 
 
 async def _cmd_model(estado: Estado, args: list[str]) -> None:
@@ -730,8 +861,10 @@ def _cmd_tools(estado: Estado) -> None:
     )
     for h in estado.registro_activo().todas():
         origen = "" if h.origen == "integrada" else f", {h.origen}"
+        red = " [red]" if h.objetivos_red is not None else ""
         c.print(
-            f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria}{escape(origen)})[/] {escape(visible(h.descripcion))}"
+            f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria}{escape(origen)})[/]{escape(red)} "
+            f"{escape(visible(h.descripcion))}"
         )
 
 
@@ -763,6 +896,8 @@ async def _cmd_mcp(estado: Estado, args: list[str]) -> None:
         c.print(f"[bold]{escape(nombre)}[/]: {_seguro(estado.redactor, situacion)}")
         programa = cliente.programa if cliente and cliente.programa else decl.comando[0]
         c.print(f"  programa: {_seguro(estado.redactor, programa)}")
+        if not decl.red_declarada:
+            c.print(f"  [yellow]{escape(AVISO_SIN_RED)}[/]")
         if servidor and servidor.herramientas:
             for n in servidor.herramientas:
                 h = estado.registro.obtener(n)
@@ -1186,6 +1321,12 @@ async def bucle(estado: Estado) -> int:
     c.print(f"[bold]panzuda[/] · modelo: [bold]{escape(estado.etiqueta)}[/] · /ayuda para ver los comandos")
     for aviso in estado.config.avisos:  # pueden traer texto del archivo de sesión: se hace visible
         c.print(f"[yellow]Aviso:[/] {escape(visible(aviso))}")
+    if estado.alcance_pendiente is not None:  # F8 §2.1: la huella cambió; se pregunta antes de nada
+        pendiente, estado.alcance_pendiente = estado.alcance_pendiente, None
+        if await confirmar_alcance(estado, pendiente, "cambiada"):
+            estado.activar_alcance(pendiente)
+        else:
+            c.print("Alcance no cargado: las herramientas de red quedan denegadas.")
     try:
         if estado.config.mcp:  # F5.6 §2.5: dentro del try, para que el finally cierre lo que arrancó
             _, cancelado = await ejecutar_cancelable(estado.conectar_mcp())

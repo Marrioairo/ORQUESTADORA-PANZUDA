@@ -7,6 +7,8 @@
 
 modelo_por_defecto = "deepseek:deepseek-chat"
 permisos = "preguntar"   # solo_lectura | preguntar | automatico (también --permisos y /permisos)
+# Alcance autorizado (F8): sin él, las herramientas de red no se ejecutan. Debe estar FUERA del proyecto.
+# alcance = "C:/pentest/cliente-x/alcance.toml"   # o --alcance RUTA, o /alcance cargar RUTA
 
 # Reglas (opcionales). denegar siempre gana. Una regla permitir de comando solo se aplica a comandos
 # simples: sin ; & | < > $ ` " ( % ^ ni saltos de línea. Proyecto: .panzuda/permisos.toml (solo denegar).
@@ -120,10 +122,12 @@ entorno_pasar = ["RECON_API_KEY"]
 descripcion = "Escanea los puertos más comunes de un host autorizado con nmap"
 comando = ["nmap", "-sV", "--top-ports", "{puertos}", "{objetivo}"]
 timeout_s = 300
+red = true          # F8: obligatorio para nmap y compañía; solo se ejecuta dentro del alcance cargado
 
 [herramientas_cli.escaneo_puertos.parametros.objetivo]
 descripcion = "Host o IP autorizado"
 patron = "[A-Za-z0-9.:-]+"
+objetivo = true     # F8: este valor se comprueba contra el alcance
 
 [herramientas_cli.escaneo_puertos.parametros.puertos]
 tipo = "entero"
@@ -138,6 +142,9 @@ defecto = 100
 # [mcp.burp]
 # comando = ["java", "-jar", "C:/Burp/mcp-proxy-all.jar", "--sse-url", "http://127.0.0.1:9876"]
 # excluir = ["set_*"]          # oculta las que cambian la configuración de Burp
+# red = ["send_http*", "create_repeater_tab", "send_to_intruder"]   # F8: pasan por el alcance
+# objetivos = ["targetHostname", "url", "host"]                       # F8: claves que son objetivos
+# cuerpo = ["content", "requestBody", "headers"]   # F8: peticiones HTTP; solo cuentan Host y el destino
 # timeout_s = 120              # por llamada
 # arranque_s = 30
 # auto = true                  # false: solo con /mcp conectar burp

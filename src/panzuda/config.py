@@ -127,6 +127,8 @@ class Config:
     # Herramientas CLI declarativas ya validadas: {nombre: DeclaracionCli} (F5.5 §2.4).
     herramientas_cli: dict[str, Any] = field(default_factory=dict)
     mcp: dict[str, Any] = field(default_factory=dict)  # [mcp.<servidor>] (F5.6)
+    # Archivo de alcance que se carga al arrancar (F8 §2.8); relativo al directorio de config.toml.
+    alcance: Path | None = None
 
     def cadena(self, principal: str) -> list[str]:
         """El principal y después ``respaldo`` con ``"*"`` expandido, sin duplicados (F4.6 §2.2)."""
@@ -317,6 +319,7 @@ def cargar(ruta: Path | None = None) -> Config:
         "delegar_modelos",
         "herramientas_cli",
         "mcp",
+        "alcance",
     }
     desconocidas = set(datos) - conocidas
     if desconocidas:
@@ -382,6 +385,11 @@ def cargar(ruta: Path | None = None) -> Config:
             raise ErrorConfig(f"{ruta}: delegar_modelos {entrada!r}: {e}") from None
     config.delegar_modelos = listas["delegar_modelos"]
     config.agentes = _agentes(datos.get("agentes", {}), perfiles, ruta)
+    if "alcance" in datos:
+        alcance = datos["alcance"]
+        if not isinstance(alcance, str) or not alcance.strip():
+            raise ErrorConfig(f"{ruta}: 'alcance' debe ser la ruta de un archivo de alcance.")
+        config.alcance = ruta.parent / Path(alcance).expanduser()
     defecto = datos.get("modelo_por_defecto")
     if defecto is None:
         config.avisos.append("No hay modelo_por_defecto: elige uno con /model perfil:modelo.")
@@ -457,6 +465,14 @@ def _agente_externo(nombre: str, tabla: dict[str, Any], perfiles: Mapping[str, P
         raise ErrorConfig(f"{donde}: {e}") from None
     if any(m != "brief" for m in usados):
         raise ErrorConfig(f"{donde}: el único marcador admitido es {{brief}}.")
+    from panzuda.herramientas.cli import programa_red_fijo
+
+    programa = programa_red_fijo(argv)
+    if programa:
+        raise ErrorConfig(
+            f"{donde}: un agente externo no puede ser una herramienta de red ({programa}): "
+            "decláralo en [herramientas_cli] con red = true."
+        )
     esperado = 1 if entrada == "argumento" else 0
     if len(usados) != esperado:
         raise ErrorConfig(

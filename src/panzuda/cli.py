@@ -7,12 +7,16 @@ import asyncio
 import math
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rich.console import Console
 from rich.markup import escape
 
 from panzuda import __version__
 from panzuda.config import MODOS_PERMISOS, ErrorConfig, cargar
+
+if TYPE_CHECKING:
+    from panzuda.repl import Estado
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
@@ -29,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--resume", nargs="?", const="", metavar="ID", help="reanuda la sesión ID o la más reciente de este directorio"
     )
+    parser.add_argument("--alcance", type=Path, metavar="RUTA", help="archivo de alcance de las pruebas de seguridad")
     parser.add_argument("--sin-sesion", action="store_true", help="no guarda la sesión en disco")
     parser.add_argument("--timeout", type=float, metavar="S", help="con -p: tiempo máximo del turno en segundos")
     parser.add_argument("--version", action="version", version=f"panzuda {__version__}")
@@ -96,6 +101,10 @@ def main(argv: list[str] | None = None) -> int:
                 estado.cerrar_sesion()
                 return EXIT_CONFIG
             config.avisos.append(str(e))
+    codigo = _cargar_alcance(estado, args.alcance or config.alcance, tarea is not None, error)
+    if codigo is not None:
+        estado.cerrar_sesion()
+        return codigo
     if estado.perfil:  # ya hay modelo (--model o --resume): el aviso de modelo_por_defecto sobra
         config.avisos[:] = [a for a in config.avisos if not a.startswith("No hay modelo_por_defecto")]
 
@@ -112,6 +121,32 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     finally:
         estado.cerrar_sesion()
+
+
+def _cargar_alcance(estado: Estado, ruta: Path | None, no_interactivo: bool, error: Console) -> int | None:
+    """--alcance o 'alcance' de la config (F8 §2.8). Devuelve un código de salida si hay que terminar."""
+    if ruta is None:
+        return None
+    from panzuda.alcance import ErrorAlcance
+    from panzuda.repl import mostrar_carga_alcance
+
+    try:
+        alcance, situacion = estado.preparar_alcance(ruta)
+    except ErrorAlcance as e:
+        error.print(f"[bold red]Alcance:[/] {escape(str(e))}", highlight=False)
+        return EXIT_CONFIG
+    if mostrar_carga_alcance(estado, alcance, situacion):
+        estado.activar_alcance(alcance)
+    elif no_interactivo:
+        error.print(
+            "[bold red]Alcance:[/] el archivo de alcance cambió desde la última carga aceptada; "
+            "cárgalo una vez en modo interactivo para aceptarlo.",
+            highlight=False,
+        )
+        return EXIT_CONFIG
+    else:
+        estado.alcance_pendiente = alcance  # bucle() pregunta antes de leer órdenes
+    return None
 
 
 if __name__ == "__main__":

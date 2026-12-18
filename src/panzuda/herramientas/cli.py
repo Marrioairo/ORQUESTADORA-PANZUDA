@@ -14,6 +14,16 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
+from panzuda.alcance import (
+    LIMITE_DECIMAL,
+    NoReconocible,
+    es_lista_literal,
+    extraer_estricto,
+    menciona_programa_red,
+    parece_objetivo,
+    patron_admite_objetivo,
+    sin_prefijo_opcion,
+)
 from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
 from panzuda.herramientas.ejecucion import ejecutar_proceso, formatear_resultado
 from panzuda.herramientas.rutas import ES_WINDOWS, Confinamiento
@@ -41,6 +51,9 @@ RESERVADOS = frozenset(
         "ejecucion",
     }
 )
+
+
+MAX_VALOR_RED = 4096  # caracteres por valor en una CLI de red
 
 
 class ErrorPlantilla(ValueError):
@@ -205,6 +218,7 @@ class ParametroCli:
     maximo: int | None = None
     defecto: str | int | None = None
     guion: bool = False
+    objetivo: bool = False  # F8 §2.2: el valor es un objetivo de red
 
     def esquema(self) -> dict[str, Any]:
         e: dict[str, Any] = {"type": "string" if self.tipo == "texto" else "integer"}
@@ -250,9 +264,10 @@ class DeclaracionCli:
     timeout_s: int = TIMEOUT_CLI_DEFECTO
     parametros: dict[str, ParametroCli] = field(default_factory=dict)
     entorno_pasar: tuple[str, ...] = ()
+    red: bool = False  # F8 §2.2
+    exentos: frozenset[int] = frozenset()  # índices de elementos fijos que no pasan por la extracción
 
-    def construir_argv(self, args: dict[str, Any]) -> list[str]:
-        """Única función que arma el argv: alimenta comando, vista previa y ejecución (§2.3)."""
+    def _valores(self, args: dict[str, Any]) -> dict[str, str]:
         valores: dict[str, str] = {}
         for nombre, p in self.parametros.items():
             if nombre in args:
@@ -261,7 +276,93 @@ class DeclaracionCli:
                 valores[nombre] = p.normalizar(p.defecto)
             else:
                 raise ErrorHerramienta(f"falta el parámetro '{nombre}'.")
+        return valores
+
+    def construir_argv(self, args: dict[str, Any]) -> list[str]:
+        """Única función que arma el argv: alimenta comando, vista previa y ejecución (§2.3)."""
+        valores = self._valores(args)
         return [self.comando[0], *(sustituir(e, valores) for e in self.comando[1:])]
+
+    def _nombre_de_opcion_abierto(self, plantilla: str, valores: dict[str, str]) -> str | None:
+        """Parámetro que pone letras en el nombre de una opción (§6.6), o None.
+
+        Sobre el elemento ya construido: si empieza por '-', lo que va antes del primer '=' es el nombre de la
+        opción. Ahí solo valen el texto fijo, los parámetros con lista de literales y valores sin letras; si no,
+        el modelo podría elegir -iL, -iR, --config o -K y leer objetivos que el alcance no ve.
+        """
+        trozos = [(es_marcador, valores[v] if es_marcador else v, v) for es_marcador, v in _trozos(plantilla)]
+        elemento = "".join(texto for _, texto, _ in trozos)
+        if not elemento.startswith("-"):
+            return None
+        fin_nombre = elemento.find("=")
+        fin_nombre = len(elemento) if fin_nombre < 0 else fin_nombre
+        posicion = 0
+        for es_marcador, texto, nombre in trozos:
+            if posicion >= fin_nombre:
+                break
+            if es_marcador:
+                p = self.parametros[nombre]
+                tramo = texto[: fin_nombre - posicion]
+                literal = p.tipo == "texto" and p.patron is not None and es_lista_literal(p.patron)
+                if not literal and re.search(r"[^\W\d_]", tramo):
+                    return nombre
+            posicion += len(texto)
+        return None
+
+    def objetivos(self, args: dict[str, Any]) -> list[str]:
+        """Objetivos de red de una llamada (F8 §2.2). Lanza ErrorHerramienta si algo no cuadra."""
+        valores = self._valores(args)
+        for nombre, valor in valores.items():
+            if len(valor) > MAX_VALOR_RED:
+                # Cota antes de las comprobaciones por trozo, que con 200 KB tardarían segundos (§6.12).
+                raise ErrorHerramienta(
+                    f"'{nombre}' es demasiado largo para una herramienta de red (máx. {MAX_VALOR_RED})"
+                )
+        argv = [self.comando[0], *(sustituir(e, valores) for e in self.comando[1:])]
+        for plantilla in self.comando[1:]:
+            abierto = self._nombre_de_opcion_abierto(plantilla, valores)
+            if abierto:
+                raise ErrorHerramienta(
+                    f"'{abierto}' pondría letras en el nombre de una opción (como -iL o --config, que leen objetivos "
+                    "de un archivo): declara su patrón como lista de literales"
+                )
+        for nombre in {n for e in self.comando[1:] for n in marcadores(e)}:
+            if self.parametros[nombre].tipo == "entero" and valores[nombre].startswith("-"):
+                raise ErrorHerramienta(f"'{nombre}' es negativo: en una herramienta de red se tomaría por una opción")
+        usados_texto = {n for e in self.comando[1:] for n in marcadores(e) if self.parametros[n].tipo == "texto"}
+        for nombre in sorted(usados_texto):
+            if valores[nombre] == "":
+                # '-r{rg}' con rg = "" deja '-r' solo y el programa toma el elemento siguiente como su valor: el argv
+                # se desplaza y un exento o un nombre de archivo pasaría a ser un objetivo (§6.7).
+                raise ErrorHerramienta(f"'{nombre}' está vacío: en una herramienta de red desplazaría los argumentos")
+            if not valores[nombre].isascii():
+                # En Windows, '－' (U+FF0D) puede llegar al programa como '-' (WorstFit).
+                raise ErrorHerramienta(f"'{nombre}' lleva caracteres que no son ASCII")
+        de_objetivo = {n for n, p in self.parametros.items() if p.objetivo}
+        salida: list[str] = []
+        for i, plantilla in enumerate(self.comando[1:], start=1):
+            elemento = argv[i]
+            usados = set(marcadores(plantilla))
+            if usados & de_objetivo:
+                salida.append(sin_prefijo_opcion(elemento))
+            elif usados and (parece_objetivo(elemento) or any(self._valor_parece_objetivo(n, args) for n in usados)):
+                nombres = ", ".join(sorted(usados))
+                raise ErrorHerramienta(f"'{nombres}' parece un objetivo de red: márcalo objetivo = true")
+            if i in self.exentos:
+                continue
+            try:
+                salida.extend(extraer_estricto(elemento))
+            except NoReconocible as e:
+                raise ErrorHerramienta(str(e)) from None
+        return list(dict.fromkeys(salida))
+
+    def _valor_parece_objetivo(self, nombre: str, args: dict[str, Any]) -> bool:
+        """El valor sustituido, por sí solo: '-x{proxy}' no puede esconder un host pegado a la opción."""
+        p = self.parametros.get(nombre)
+        if p is None or p.tipo != "texto":
+            return False
+        valor = args.get(nombre, p.defecto)
+        return isinstance(valor, str) and parece_objetivo(valor)
 
     def esquema(self) -> dict[str, Any]:
         return {
@@ -272,8 +373,8 @@ class DeclaracionCli:
         }
 
 
-_CLAVES_CLI = {"descripcion", "comando", "timeout_s", "parametros", "entorno_pasar"}
-_CLAVES_PARAMETRO = {"descripcion", "tipo", "patron", "minimo", "maximo", "defecto", "guion"}
+_CLAVES_CLI = {"descripcion", "comando", "timeout_s", "parametros", "entorno_pasar", "red", "exentos"}
+_CLAVES_PARAMETRO = {"descripcion", "tipo", "patron", "minimo", "maximo", "defecto", "guion", "objetivo"}
 
 
 def _entero(valor: object) -> bool:
@@ -317,6 +418,9 @@ def _parametro(nombre: str, tabla: object) -> ParametroCli:
     if desconocidas:
         raise ErrorPlantilla(f"parámetro {nombre!r}: claves desconocidas {sorted(desconocidas)}.")
     tipo = tabla.get("tipo", "texto")
+    objetivo = tabla.get("objetivo", False)
+    if not isinstance(objetivo, bool):
+        raise ErrorPlantilla(f"parámetro {nombre!r}: 'objetivo' debe ser true o false.")
     descripcion = tabla.get("descripcion", "")
     if not isinstance(descripcion, str):
         raise ErrorPlantilla(f"parámetro {nombre!r}: 'descripcion' debe ser un texto.")
@@ -333,10 +437,14 @@ def _parametro(nombre: str, tabla: object) -> ParametroCli:
         guion = tabla.get("guion", False)
         if not isinstance(guion, bool):
             raise ErrorPlantilla(f"parámetro {nombre!r}: 'guion' debe ser true o false.")
-        p = ParametroCli(nombre, descripcion, "texto", patron=patron, guion=guion, defecto=tabla.get("defecto"))
+        p = ParametroCli(
+            nombre, descripcion, "texto", patron=patron, guion=guion, defecto=tabla.get("defecto"), objetivo=objetivo
+        )
     elif tipo == "entero":
         if "patron" in tabla or "guion" in tabla:
             raise ErrorPlantilla(f"parámetro {nombre!r}: 'patron' y 'guion' son para textos.")
+        if objetivo:
+            raise ErrorPlantilla(f"parámetro {nombre!r}: 'objetivo' solo vale para parámetros de texto.")
         for clave in ("minimo", "maximo"):
             if clave in tabla and not _entero(tabla[clave]):
                 raise ErrorPlantilla(f"parámetro {nombre!r}: '{clave}' debe ser un entero.")
@@ -382,6 +490,9 @@ def leer_declaracion(nombre: str, tabla: object, protegidas: frozenset[str]) -> 
         raise ErrorPlantilla(f"marcadores sin parámetro declarado: {sorted(usados - set(parametros))}.")
     if set(parametros) - usados:
         raise ErrorPlantilla(f"parámetros que no usa el comando: {sorted(set(parametros) - usados)}.")
+    red = tabla.get("red", False)
+    if not isinstance(red, bool):
+        raise ErrorPlantilla("'red' debe ser true o false.")
     return DeclaracionCli(
         nombre=nombre,
         descripcion=descripcion,
@@ -389,7 +500,70 @@ def leer_declaracion(nombre: str, tabla: object, protegidas: frozenset[str]) -> 
         timeout_s=leer_timeout(tabla, TIMEOUT_CLI_DEFECTO),
         parametros=parametros,
         entorno_pasar=leer_entorno_pasar(tabla, protegidas),
+        red=red,
+        exentos=_validar_red(comando, parametros, red, tabla.get("exentos")),
     )
+
+
+def programa_red_fijo(argv: tuple[str, ...] | list[str]) -> str | None:
+    """Programa de PROGRAMAS_RED en algún elemento fijo de un argv (F8 §2.5); los marcadores no cuentan."""
+    for elemento in argv:
+        programa = menciona_programa_red(re.sub(r"\{[a-z_][a-z0-9_]*\}", " ", elemento))
+        if programa:
+            return programa
+    return None
+
+
+def _validar_red(
+    comando: tuple[str, ...], parametros: dict[str, ParametroCli], red: bool, exentos: object
+) -> frozenset[int]:
+    """Reglas de F8 §2.2 para la marca de red; devuelve los índices exentos."""
+    if not red:
+        programa = programa_red_fijo(comando)
+        if programa:
+            raise ErrorPlantilla(
+                f"{programa} es una herramienta de red: declara red = true y marca qué parámetros son objetivos."
+            )
+        if any(p.objetivo for p in parametros.values()):
+            raise ErrorPlantilla("'objetivo' solo se admite con red = true.")
+        if exentos is not None:
+            raise ErrorPlantilla("'exentos' solo se admite con red = true.")
+        return frozenset()
+    if not any(p.objetivo for p in parametros.values()):
+        raise ErrorPlantilla("con red = true, al menos un parámetro debe tener objetivo = true.")
+    for p in parametros.values():
+        if p.objetivo and p.guion:
+            raise ErrorPlantilla(
+                f"parámetro {p.nombre!r}: en una herramienta de red, un objetivo no admite guion = true "
+                "(un valor como '-iL=host' haría pasar una opción por objetivo)."
+            )
+    for p in parametros.values():
+        if p.tipo == "entero" and (p.maximo is None or p.maximo >= LIMITE_DECIMAL):
+            raise ErrorPlantilla(
+                f"parámetro {p.nombre!r}: en una herramienta de red, un entero necesita 'maximo' menor que "
+                f"{LIMITE_DECIMAL} (un decimal grande sirve como IPv4)."
+            )
+        if p.tipo == "texto" and not p.objetivo and p.guion and not es_lista_literal(p.patron or ""):
+            raise ErrorPlantilla(
+                f"parámetro {p.nombre!r}: con guion = true en una herramienta de red, el patrón debe ser una lista de "
+                "literales (por ejemplo '-sS|-sT'): un patrón abierto deja pasar opciones como -iL, que leen "
+                "objetivos de un archivo."
+            )
+        if p.tipo == "texto" and not p.objetivo and p.patron is not None and patron_admite_objetivo(p.patron):
+            raise ErrorPlantilla(
+                f"el patrón de {p.nombre!r} admite un nombre de host o una IP: márcalo objetivo = true o restríngelo."
+            )
+    if exentos is None:
+        return frozenset()
+    if not isinstance(exentos, list) or not all(isinstance(e, str) for e in exentos):
+        raise ErrorPlantilla("'exentos' debe ser una lista de textos.")
+    indices: set[int] = set()
+    for texto in exentos:
+        encontrados = [i for i, e in enumerate(comando[1:], start=1) if e == texto and not marcadores(e)]
+        if not encontrados:
+            raise ErrorPlantilla(f"'exentos': {texto!r} no es un elemento fijo del comando.")
+        indices.update(encontrados)
+    return frozenset(indices)
 
 
 def herramienta_cli(decl: DeclaracionCli) -> Herramienta:
@@ -423,4 +597,5 @@ def herramienta_cli(decl: DeclaracionCli) -> Herramienta:
         comando=comando,
         vista_previa=vista_previa,
         origen="cli",
+        objetivos_red=decl.objetivos if decl.red else None,
     )
