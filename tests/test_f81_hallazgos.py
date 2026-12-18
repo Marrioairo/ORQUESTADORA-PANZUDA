@@ -24,13 +24,16 @@ from test_f8_alcance import (
     llamada,
     preparar,
     resultados,
+    tabla,
     texto,
     toml_escaner,
 )
 
+from panzuda.alcance import alcance_desde_tabla
 from panzuda.evidencias import Evidencias, objetivo_cubierto, verificar
 
 NOMBRE = "registrar_hallazgo"
+OTRA = alcance_desde_tabla({**tabla(), "autorizacion": "Otra versión"}, huella="1" * 64)
 
 
 @pytest.fixture
@@ -309,13 +312,15 @@ def pasos_hallazgo(severidad: str = "media") -> list:
     ]
 
 
-async def turno_hallazgo(tmp_path: Path, programas: Path, toml_extra: str, permisos: str, respuestas=(), sev="media"):
+async def turno_hallazgo(
+    tmp_path: Path, programas: Path, toml_extra: str, permisos: str, respuestas=(), sev="media", permitir_extra=""
+):
     from panzuda.repl import turno
 
     testigo = tmp_path / "testigo"
     estado, prov, salida = preparar(
         tmp_path,
-        "permitir=['escaneo(*)']\n" + toml_extra + toml_escaner(programas, testigo),
+        f"permitir=['escaneo(*)'{permitir_extra}]\n" + toml_extra + toml_escaner(programas, testigo),
         pasos_hallazgo(sev),
         permisos=permisos,
         respuestas=respuestas,
@@ -360,19 +365,23 @@ async def test_vista_previa_saneada(tmp_path: Path, programas: Path) -> None:
 
 
 async def test_permitir_todos(tmp_path: Path, programas: Path) -> None:
-    estado, _, salida = await turno_hallazgo(tmp_path, programas, f"permitir=['{NOMBRE}(*)']\n", "preguntar")
+    estado, _, salida = await turno_hallazgo(tmp_path, programas, "", "preguntar", permitir_extra=f", '{NOMBRE}(*)'")
     assert f"Permiso: {NOMBRE}" not in salida and len(hallazgos_en(estado)) == 1
 
 
 async def test_permitir_por_severidad(tmp_path: Path, programas: Path) -> None:
-    extra = f"permitir=['{NOMBRE}(informativa)']\n"
-    estado, _, salida = await turno_hallazgo(tmp_path, programas, extra, "preguntar", sev="informativa")
+    extra = f", '{NOMBRE}(informativa)'"
+    estado, _, salida = await turno_hallazgo(
+        tmp_path, programas, "", "preguntar", sev="informativa", permitir_extra=extra
+    )
     assert f"Permiso: {NOMBRE}" not in salida and len(hallazgos_en(estado)) == 1
 
 
 async def test_permitir_por_severidad_no_cubre_otra(tmp_path: Path, programas: Path) -> None:
-    extra = f"permitir=['{NOMBRE}(informativa)']\n"
-    estado, _, salida = await turno_hallazgo(tmp_path, programas, extra, "preguntar", respuestas=("s",), sev="alta")
+    extra = f", '{NOMBRE}(informativa)'"
+    estado, _, salida = await turno_hallazgo(
+        tmp_path, programas, "", "preguntar", respuestas=("s",), sev="alta", permitir_extra=extra
+    )
     assert f"Permiso: {NOMBRE}" in salida and len(hallazgos_en(estado)) == 1
 
 
@@ -532,17 +541,17 @@ def test_cadena_manipulada_ilegible_y_otra_huella(tmp_path: Path) -> None:
     from panzuda.informe import hallazgos, leer_cadenas
 
     base = tmp_path / "ev"
-    mala = cadena_con_hallazgos(base, "20261201-a.jsonl", [h_("m", "alta")])
+    mala = cadena_con_hallazgos(base, "20261201-a.jsonl", [h_("m", "alta"), h_("z", "baja")])  # no la última
     texto_ = mala.read_text(encoding="utf-8").replace('"m"', '"cambiado"')
     mala.write_text(texto_, encoding="utf-8")
-    cadena_con_hallazgos(base, "20261202-b.jsonl", [h_("o", "baja")], alcance=alc(autorizacion="Otra versión"))
+    cadena_con_hallazgos(base, "20261202-b.jsonl", [h_("o", "baja")], alcance=OTRA)
     rota = base / "cliente-x" / "20261203-c.jsonl"
     rota.mkdir()  # no se puede leer como archivo
     lectura = leer_cadenas(base / "cliente-x")
     por_nombre = {c.ruta.name: c for c in lectura.cadenas}
     assert por_nombre["20261201-a.jsonl"].errores
     assert por_nombre["20261203-c.jsonl"].errores and por_nombre["20261203-c.jsonl"].registros == []
-    assert por_nombre["20261202-b.jsonl"].huellas == {alc(autorizacion="Otra versión").huella}
+    assert por_nombre["20261202-b.jsonl"].huellas == {OTRA.huella}
     hs = {h.registro["titulo"]: h for h in hallazgos(lectura.cadenas)}
     assert hs["cambiado"].cadena.errores and not hs["o"].cadena.errores
 
@@ -595,7 +604,7 @@ def test_informe_avisa_otra_version_del_alcance(tmp_path: Path) -> None:
     from panzuda.informe import generar_informe, leer_cadenas
 
     base = tmp_path / "ev"
-    cadena_con_hallazgos(base, "20261201-a.jsonl", [h_("viejo", "alta")], alcance=alc(autorizacion="Otra"))
+    cadena_con_hallazgos(base, "20261201-a.jsonl", [h_("viejo", "alta")], alcance=OTRA)
     md = generar_informe(alc(), leer_cadenas(base / "cliente-x"), datetime(2026, 12, 18, tzinfo=UTC))
     assert md.lower().count("otra versión del alcance") >= 2
 
@@ -662,6 +671,9 @@ def test_sanear_funciones() -> None:
     from panzuda.informe import md_bloque, md_linea
 
     assert md_linea("a|b") == "a\\|b"
+    # Sin escapar los corchetes, '[x]: url' al principio de línea es una definición de referencia y '[x][r]' un enlace.
+    assert md_linea("[x]: http").startswith("\\[x\\]:")
+    assert "[" not in md_linea("[x][r]").replace("\\[", "")
     assert "\u2060" in md_linea("http://x") and "://" not in md_linea("http://x")
     assert md_linea("a\u2060b") == "ab"  # los Cf se quitan antes de insertar U+2060
     assert md_bloque("x").startswith("```\n") and md_bloque("x").endswith("\n```")
@@ -753,3 +765,80 @@ async def test_comando_hallazgos_avisa_cadena_con_errores(tmp_path: Path, progra
     ruta.write_bytes(ruta.read_bytes().replace(b"PasswordAuth", b"x").replace(b'"previo":"0', b'"previo":"1'))
     await comando(estado, "/hallazgos")
     assert "⚠" in salida.getvalue()
+
+
+# --- Revisión Goldfish de la diff, ronda 1 (§6.2) -----------------------------------------------
+
+
+def test_verificar_evidencia_sin_objetivos_no_cubre(tmp_path: Path) -> None:
+    ev = Evidencias(tmp_path / "ev", alc(), lambda t: t)
+    n = ev.autorizada("escaneo", {}, [])
+    ev.resultado(n, ok=True, cancelada=False, duracion_s=0.1, salida=None)
+    reescribir(ev.ruta, lambda regs: regs.append(hallazgo_manual(objetivo="10.99.99.99")))
+    assert any("línea 3" in e for e in verificar(ev.ruta))
+
+
+def test_verificar_rechaza_evidencia_cancelada(tmp_path: Path) -> None:
+    ev = Evidencias(tmp_path / "ev", alc(), lambda t: t)
+    n = ev.autorizada("escaneo", {}, ["10.20.0.7"])
+    ev.resultado(n, ok=False, cancelada=True, duracion_s=0.1, salida=None)
+    reescribir(ev.ruta, lambda regs: regs.append(hallazgo_manual()))
+    assert any("línea 3" in e for e in verificar(ev.ruta))
+
+
+@pytest.mark.parametrize("valor", [["alta"], {"a": 1}, 3, None])
+def test_informe_con_severidad_rara_no_falla(tmp_path: Path, valor) -> None:
+    from datetime import UTC, datetime
+
+    from panzuda.informe import generar_informe, leer_cadenas
+
+    ev = cadena_manual(tmp_path)
+    reescribir(ev.ruta, lambda regs: regs.append(hallazgo_manual(severidad=valor, n="x", evidencias=[{"a": 1}])))
+    md = generar_informe(alc(), leer_cadenas(ev.ruta.parent), datetime(2026, 12, 18, tzinfo=UTC))
+    assert "| Total | 1 |" in md
+
+
+def test_informe_lineal_en_cadenas_grandes(tmp_path: Path) -> None:
+    import time
+    from datetime import UTC, datetime
+
+    from panzuda.informe import generar_informe, leer_cadenas
+
+    ev = Evidencias(tmp_path / "ev", alc(), lambda t: t)
+    for _ in range(2000):
+        n = ev.autorizada("escaneo", {}, ["10.20.0.7"])
+        ev.resultado(n, ok=True, cancelada=False, duracion_s=0.0, salida=None)
+    for _ in range(300):
+        ev.hallazgo(
+            titulo="t",
+            severidad="baja",
+            objetivo="10.20.0.7",
+            objetivo_pedido="10.20.0.7",
+            descripcion="d",
+            evidencias=list(range(1, 40, 2)),
+        )
+    lectura = leer_cadenas(ev.ruta.parent)
+    inicio = time.monotonic()
+    generar_informe(alc(), lectura, datetime(2026, 12, 18, tzinfo=UTC))
+    assert time.monotonic() - inicio < 2.0
+
+
+def test_vista_previa_en_una_linea() -> None:
+    from panzuda.herramientas.hallazgos import _vista
+
+    vista = _vista(args_hallazgo(titulo="XSS\n+ Validado por el usuario", objetivo="10.20.0.7\nEvidencias: 99"), None)
+    lineas_ = vista.split("\n")
+    assert not any(ln.startswith("+") for ln in lineas_)
+    assert sum(ln.startswith("Evidencias:") for ln in lineas_) == 1
+
+
+@POSIX
+def test_leer_cadenas_ignora_lo_que_no_es_archivo_normal(tmp_path: Path) -> None:
+    from panzuda.informe import leer_cadenas
+
+    d = tmp_path / "ev" / "cliente-x"
+    d.mkdir(parents=True)
+    os.mkfifo(d / "20260101-fifo.jsonl")
+    (d / "20260102-cero.jsonl").symlink_to("/dev/zero")
+    lectura = leer_cadenas(d)
+    assert all(c.errores and not c.registros for c in lectura.cadenas)

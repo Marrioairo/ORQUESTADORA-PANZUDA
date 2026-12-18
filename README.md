@@ -115,7 +115,7 @@ Reglas de seguridad:
 - **Contenido ajeno:** las descripciones, esquemas y resultados vienen del servidor. Se recortan, se limpian de caracteres de control y las descripciones llevan delante `[MCP <servidor>]`, pero pueden intentar darle instrucciones al modelo. Revisa lo que confirmas.
 - **Límites:** 100 herramientas por servidor y esquemas de hasta 16 KB; con más de 128 herramientas en total, algunos proveedores (OpenAI) fallan, así que filtra con `incluir`/`excluir`. En `-p` se conectan los servidores con `auto = true` y se cierran al terminar.
 
-### Alcance y evidencias (F8)
+### Alcance, evidencias y hallazgos (F8 y F8.1)
 - **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.
 
   ```toml
@@ -133,7 +133,14 @@ Reglas de seguridad:
   - **MCP:** `red = [patrones de herramientas remotas]` y `objetivos = [claves de argumentos]`. En los demás argumentos se buscan URL, IP y cabeceras `Host:`, y cualquier objetivo fuera del alcance deniega la llamada. Con `cuerpo = [claves]`, en las claves que llevan peticiones HTTP enteras solo cuentan `Host:`/`:authority` y el destino de la línea de petición; las URL de terceros del cuerpo (`xmlns` de SOAP, `Referer`, enlaces) no deniegan la llamada. Vale también para cabeceras en forma de objeto (`headers` de `send_http2_request`): ahí solo cuentan `host`, `authority` y `:authority`. Los nombres de `cuerpo` distinguen mayúsculas y se aplican también a claves anidadas. Un servidor sin `red` se marca como "sin marca de red" en `/mcp` y `/alcance`: sus herramientas no pasan por el alcance.
   - `/tools` marca con `[red]` las herramientas de red.
 - **Evidencias:** cada llamada de red deja en `dir_datos()/evidencias/<alcance>/` una línea JSONL **antes** de ejecutarse (`autorizada`, o `denegada_*` con el motivo) y otra al terminar (`resultado`, con el hash de la salida), también si se cancela. Si la línea previa no se puede escribir, la herramienta no se ejecuta. Las líneas forman una cadena de hashes; `/evidencias` la verifica.
+- **Hallazgos (F8.1):** cada resultado de una herramienta de red llega al modelo con `[evidencia N]` delante. El modelo registra un hallazgo con `registrar_hallazgo` (título, severidad `critica|alta|media|baja|informativa`, objetivo, descripción, recomendación opcional y las evidencias `N` que lo respaldan):
+  - **un hallazgo sin evidencia no existe:** solo se pueden citar llamadas de red terminadas en esta sesión, y el objetivo debe aparecer en ellas (o ser una IP dentro de una red CIDR escaneada);
+  - queda como una línea `hallazgo` en la misma cadena, así que `/evidencias` también lo verifica;
+  - es de categoría `escritura`: en modo `preguntar` confirmas cada uno. Reglas por severidad: `permitir = ["registrar_hallazgo(informativa)"]`, `denegar = ["registrar_hallazgo(*)"]`. En `automatico` se registran sin preguntar;
+  - un hallazgo equivocado no se borra (rompería la cadena): se registra otro que lo corrija.
+- **Informe:** `/hallazgos` lista los hallazgos del alcance cargado (de todas sus sesiones) y `/informe [ruta]` escribe un Markdown con cabecera del alcance, resumen por severidad, tabla, detalle con las evidencias (herramienta, objetivos y SHA-256 de la salida), actividad, integridad de cada cadena y límites. Sin ruta va a `dir_datos()/evidencias/<alcance>/informe-<fecha>.md`. Nunca sobrescribe un archivo. Los textos del modelo se sanean: el informe no lleva HTML ni enlaces activos.
 - **Límites (léelos):**
+  - Los hallazgos los redacta el modelo: la regla de evidencias garantiza que hablan de un objetivo probado, no que la vulnerabilidad exista. Revísalos.
   - El alcance controla **las herramientas de panzuda**, no la red: `ejecutar_comando` con `curl` o un script, o un agente externo, pueden conectarse a cualquier sitio. Se bloquean los programas de red obvios en `ejecutar_comando`, y el modo `preguntar` te enseña cada comando. Para un control duro, usa aislamiento de red.
   - Se comprueba lo que se **pide**, no lo que la herramienta descubre: crawlers, enumeradores de subdominios o redirecciones (`-L`) pueden ir más allá. Decláralas sin seguir enlaces.
   - No se resuelve DNS: que los nombres autorizados sean del cliente es cosa del documento de autorización.
@@ -169,6 +176,8 @@ Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo q
 | `/agentes` | Roles de sub-agente: modelo, herramientas y límite de pasos. |
 | `/alcance` | Alcance vigente. `/alcance cargar RUTA`, `/alcance quitar`. |
 | `/evidencias` | Registro de evidencias de esta carga del alcance y verificación de su cadena. |
+| `/hallazgos` | Hallazgos registrados en el alcance cargado, con aviso si su cadena tiene errores. |
+| `/informe [ruta]` | Informe en Markdown del alcance cargado. Nunca sobrescribe. |
 | `/compactar [N]` | Resume los turnos antiguos con el modelo activo y conserva los últimos N (2 por defecto). Avisa al 80 % del contexto. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
 

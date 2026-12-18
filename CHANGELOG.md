@@ -2,6 +2,18 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.11.0] - 2026-12-18 · F8.1: hallazgos e informe
+
+### Añadido
+- **`registrar_hallazgo`:** el modelo registra hallazgos (título, severidad, objetivo, descripción, recomendación) citando las evidencias que los respaldan. Quedan como líneas `hallazgo` en la cadena de evidencias. Categoría `escritura`; reglas por severidad (`registrar_hallazgo(informativa)`).
+- Los resultados de las herramientas de red llegan al modelo con `[evidencia N]` delante, para poder citarlos.
+- **`/hallazgos`** y **`/informe [ruta]`**: listado e informe en Markdown (resumen, detalle con SHA-256 de las salidas, actividad e integridad) de todas las cadenas del alcance cargado.
+
+### Seguridad
+- Un hallazgo solo se registra si cita llamadas de red terminadas en la sesión y su objetivo aparece en ellas (o es una IP dentro de una red escaneada) y sigue dentro del alcance. `verificar` comprueba lo mismo en el registro.
+- El informe sanea todo lo que interpola: sin HTML, sin enlaces (tampoco automáticos), sin caracteres de control ni bidi, y la descripción va en un bloque de código que no se puede cerrar desde dentro.
+- `/informe` crea el archivo con `O_EXCL` y permisos 0600, y lo borra si la escritura falla a medias.
+
 ## [0.10.0] - 2026-12-18 · F8: alcance obligatorio y evidencias
 
 ### Añadido

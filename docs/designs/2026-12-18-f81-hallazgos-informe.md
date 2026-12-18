@@ -3,7 +3,7 @@
 - **Fecha:** 2026-12-18
 - **Rama:** `claude/f81-hallazgos`, sobre `claude/f8-alcance` (PR #11)
 - **Versión objetivo:** 0.11.0
-- **Estado:** revisión 3. Incorpora las rondas 1 y 2 de la revisión Goldfish de la spec (§6 y §6.1); la ronda 2 la dio por apta.
+- **Estado:** implementada. La spec pasó dos rondas Goldfish (§6 y §6.1) y la diff una (§6.2); todas las rondas salvo la primera de la spec la dieron por apta.
 
 ## 1. Alcance
 
@@ -62,7 +62,7 @@ Parámetros (JSON Schema con `additionalProperties: false`):
 | `severidad` | string | `critica`, `alta`, `media`, `baja` o `informativa` |
 | `objetivo` | string | 1–255 caracteres; ver regla 4 |
 | `descripcion` | string | 1–8000 caracteres tras quitar espacios |
-| `evidencias` | array de integer | 1–20 números, sin repetir |
+| `evidencias` | array de integer | 1–20 números distintos (los repetidos se unen) |
 | `recomendacion` | string (opcional) | hasta 4000 caracteres |
 
 Al ejecutarse, en este orden (cualquier fallo es `ErrorHerramienta` con un mensaje para el modelo y no escribe nada):
@@ -126,7 +126,7 @@ Para cada línea `hallazgo`, además de `n` y `previo`:
 
 Módulo nuevo `panzuda/informe.py`:
 
-- `leer_cadenas(directorio) -> list[Cadena]`: cada `*.jsonl` del directorio del alcance (`dir_datos()/evidencias/<nombre>/`), ordenados por nombre (empiezan por la fecha). Cada `Cadena` lleva la ruta, los registros que son objetos JSON, los errores de `verificar` y las huellas de alcance que aparecen. Un archivo que no se puede leer aparece con su error y sin registros. Máximo los 200 archivos más recientes y 64 MiB de `.jsonl` en total: los más antiguos que pasen se omiten y el informe lo avisa. `verificar` lee además las salidas de cada cadena para comprobar su hash (§3).
+- `leer_cadenas(directorio) -> Lectura` (las cadenas y cuántas se omitieron): cada `*.jsonl` del directorio del alcance (`dir_datos()/evidencias/<nombre>/`), ordenados por nombre (empiezan por la fecha). Cada `Cadena` lleva la ruta, los registros que son objetos JSON, los errores de `verificar` y las huellas de alcance que aparecen. Un archivo que no se puede leer aparece con su error y sin registros. Máximo los 200 archivos más recientes y 64 MiB de `.jsonl` en total: los más antiguos que pasen se omiten y el informe lo avisa. `verificar` lee además las salidas de cada cadena para comprobar su hash (§3).
 - `hallazgos(cadenas) -> list[Hallazgo]`: los registros `hallazgo` con su cadena, ordenados por severidad (de crítica a informativa) y después por fecha.
 
 ### 2.7 `/hallazgos`
@@ -160,7 +160,7 @@ Contenido, en este orden:
   - se escapan `&`, `<` y `>` como entidades HTML: no puede llevar HTML activo;
   - los saltos de línea pasan a espacio;
   - se escapan con `\` los signos de Markdown `` \ ` * _ [ ] ( ) # | ! ~ ``: no puede formar enlaces, imágenes ni romper tablas;
-  - se cortan los enlaces automáticos de GFM, sin distinguir mayúsculas: se inserta U+2060 (unión de palabras) entre `:` y `//`, después de `www`, delante de cada `@` y después de `mailto:`/`xmpp:`. Así el texto no contiene `://`, `www.`, `x@y` ni `mailto:` seguidos;
+  - se cortan los enlaces automáticos de GFM, sin distinguir mayúsculas: se inserta U+2060 (unión de palabras) entre `:` y `//`, después de `www`, delante de cada `@` y entre `mailto`/`xmpp` y `:`. Así el texto no contiene `://`, `www.`, `x@y` ni `mailto:` seguidos;
   - los textos multilínea en línea (la autorización) se escriben como un párrafo en una sola línea.
 - **Descripción y recomendación:** dentro de un bloque de código cercado **en la columna 0** (nunca dentro de una lista ni de una cita), con una valla de acentos graves más larga que la racha más larga del texto (mínimo 3). Ahí no se escapan entidades (un bloque de código no interpreta HTML ni enlaces): se conserva el texto tal cual, salvo los caracteres quitados.
 
@@ -191,7 +191,7 @@ Archivo nuevo `tests/test_f81_hallazgos.py`:
 1. Una herramienta de red ejecutada con alcance devuelve al modelo `[evidencia n]` con el `n` de su `autorizada`; con error de la herramienta, también. Si falla la escritura del `resultado`, el prefijo dice que no se puede citar y `llamada(n)` es `None`. Una herramienta que no es de red no lleva prefijo.
 2. `registrar_hallazgo` sin alcance → error y nada escrito.
 3. Hallazgo válido (evidencias `[3.0, 3]` se guardan como `[3]`) → línea `hallazgo` con todos los campos, `objetivo` normalizado y `objetivo_pedido`, `evidencias` ordenada, textos redactados (una clave de API en la descripción no llega al archivo). Devuelve el número de línea.
-4. Evidencias inválidas → error: número inexistente, una línea `denegada_*`, una `resultado`, una `autorizada` sin resultado (llamada en curso), repetidas, vacía, más de 20.
+4. Evidencias inválidas → error: número inexistente, una línea `denegada_*`, una `resultado`, una `autorizada` sin resultado (llamada en curso), vacía, más de 20 distintas.
 5. Objetivo que no está en las evidencias citadas → error. Objetivo como URL (`https://10.20.0.7/x`) cuya forma normalizada sí está → válido. IP dentro de una red citada (`10.20.0.7` con evidencia `10.20.0.0/24`, y lo mismo en IPv6; `::ffff:10.20.0.7` se normaliza antes) → válido; evidencia cancelada → error; objetivo cubierto pero fuera del alcance actual (excluido) → error; IP fuera de esa red, un subdominio de un nombre citado o un nombre con una IP citada → error. Con un redactor que oculta un objetivo, la comparación usa las dos formas redactadas.
 6. Longitudes: título vacío, con salto de línea o de 201 caracteres; descripción vacía o de 8001; recomendación de 4001; objetivo de 256 → error.
 7. Severidad fuera de la lista → error (por el esquema).
@@ -269,3 +269,16 @@ Veredicto: **APTA** (sin Blocker ni Major; 11 Minor y 4 Nits). Comprobó contra 
 | m10: cadena fabricada entera | En Límites (§2.8) |
 | m11: pruebas que faltaban | Añadidas a las pruebas 3, 5, 10 y 13 y a las mutaciones |
 | Nits | Canceladas no se pueden citar; efectos de `escritura(*)`, confirmación previa y `t` declarados (§2.3) |
+
+## 6.2 Revisión Goldfish de la diff, ronda 1
+
+Veredicto: **APTA** (sin Blocker ni Major; 5 Minor y 4 Nits). Comprobó que no se puede registrar un hallazgo sin evidencia real. También renderizó el informe con markdown-it: ningún texto malicioso produce `<a>`, `<img>` ni `<script>`, y las tablas y los bloques aguantan. Las correcciones se hicieron antes del commit, con su prueba en rojo y su mutación.
+
+| Hallazgo | Resolución |
+|---|---|
+| m1: `verificar` no comprobaba el objetivo si las evidencias citadas no tenían objetivos | Con citas válidas, el objetivo siempre debe estar cubierto; sin objetivos no lo está |
+| m2: `verificar` aceptaba una llamada cancelada como evidencia | Solo las terminadas sin cancelar, como en el registro en vivo |
+| m3: una `severidad` lista o dict hacía fallar `/informe` | Se cuenta como texto |
+| m4: el informe era cuadrático (22 s con 3 MB) | Índice por cadena (`_Indice`); prueba con 2000 llamadas y 300 hallazgos por debajo de 2 s |
+| m5: la vista previa admitía saltos de línea en el título y el objetivo | Se unen en una línea (§2.9) |
+| Nits | `/informe` usa `visible` y `emoji=False` y dice "cadenas"; `leer_cadenas` abre con `O_NONBLOCK` y solo lee archivos normales (FIFO, `/dev/zero`). `~` sin expandir y una ruta `.jsonl` en el directorio del alcance quedan a cargo del usuario |

@@ -1,12 +1,13 @@
-"""Registro de evidencias de las herramientas de red (spec F8 §2.7).
+"""Registro de evidencias de las herramientas de red (spec F8 §2.7) y hallazgos (spec F8.1 §2.4).
 
-Una línea JSON por decisión (``autorizada`` o ``denegada_*``) y otra por resultado, encadenadas con
+Una línea JSON por decisión (``autorizada`` o ``denegada_*``), otra por resultado y una por hallazgo, encadenadas con
 SHA-256. Un archivo nuevo por proceso y por carga de alcance, fuera del proyecto.
 """
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import secrets
@@ -21,6 +22,7 @@ from panzuda.alcance import Alcance
 CEROS = "0" * 64
 MAX_ARGUMENTOS = 16 * 1024
 TIPOS_DENEGADA = frozenset({"denegada_alcance", "denegada_programa_red", "denegada_politica", "denegada_confirmacion"})
+SEVERIDADES = ("critica", "alta", "media", "baja", "informativa")
 _ANADIR = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
 _FLAGS = os.O_CREAT | os.O_EXCL | _ANADIR
 
@@ -75,6 +77,9 @@ class Evidencias:
         self._n = 0
         self._ultimo = CEROS
         self._abiertas: set[int] = set()
+        # F8.1 §2.2: llamadas que se pueden citar en un hallazgo.
+        self._llamadas: dict[int, tuple[str, list[str]]] = {}
+        self._completadas: set[int] = set()
 
     def _nombre(self) -> Path:
         marca = f"{datetime.now(UTC):%Y%m%d-%H%M%S}-{os.getpid()}-{secrets.token_hex(3)}"
@@ -130,9 +135,46 @@ class Evidencias:
         return datos
 
     def autorizada(self, herramienta: str, argumentos: dict[str, Any], objetivos: list[str]) -> int:
-        n = self._escribir({"tipo": "autorizada", **self._identificacion(herramienta, argumentos, objetivos)})
+        datos = self._identificacion(herramienta, argumentos, objetivos)
+        n = self._escribir({"tipo": "autorizada", **datos})
         self._abiertas.add(n)
+        self._llamadas[n] = (herramienta, list(datos["objetivos"]))
         return n
+
+    def llamada(self, n: int) -> tuple[str, list[str]] | None:
+        """Herramienta y objetivos (redactados) de la autorizada ``n`` si terminó sin cancelarse (F8.1 §2.2)."""
+        if n not in self._completadas:
+            return None
+        return self._llamadas.get(n)
+
+    def hallazgo(
+        self,
+        *,
+        titulo: str,
+        severidad: str,
+        objetivo: str,
+        objetivo_pedido: str,
+        descripcion: str,
+        evidencias: list[int],
+        recomendacion: str | None = None,
+    ) -> int:
+        """Línea ``hallazgo`` (F8.1 §2.4). Las comprobaciones de las citas las hace registrar_hallazgo."""
+        if severidad not in SEVERIDADES:
+            raise ValueError(f"severidad desconocida: {severidad}")
+        registro: dict[str, Any] = {
+            "tipo": "hallazgo",
+            "alcance": self.alcance.nombre,
+            "huella_alcance": self.alcance.huella,
+            "titulo": self.redactar(titulo),
+            "severidad": severidad,
+            "objetivo": self.redactar(objetivo),
+            "objetivo_pedido": self.redactar(objetivo_pedido),
+            "descripcion": self.redactar(descripcion),
+            "evidencias": sorted(evidencias),
+        }
+        if recomendacion is not None:
+            registro["recomendacion"] = self.redactar(recomendacion)
+        return self._escribir(registro)
 
     def denegada(
         self, tipo: str, herramienta: str, argumentos: dict[str, Any], objetivos: list[str], motivo: str
@@ -165,6 +207,8 @@ class Evidencias:
             registro["salida"] = {"archivo": nombre, "sha256": _hash(datos), "bytes": len(datos)}
         n = self._escribir(registro)
         self._abiertas.discard(de)
+        if not cancelada:
+            self._completadas.add(de)
         return n
 
     def comprobar(self) -> list[str]:
@@ -184,6 +228,26 @@ class Evidencias:
         return errores
 
 
+def objetivo_cubierto(objetivo: str, objetivos: list[str]) -> bool:
+    """El objetivo es uno de ``objetivos`` o una IP dentro de una red CIDR de ellos (F8.1 §2.3, regla 4)."""
+    if objetivo in objetivos:
+        return True
+    try:
+        ip = ipaddress.ip_address(objetivo)
+    except ValueError:
+        return False
+    for o in objetivos:
+        if "/" not in o:
+            continue
+        try:
+            red = ipaddress.ip_network(o, strict=False)
+        except ValueError:
+            continue
+        if red.version == ip.version and ip in red:
+            return True
+    return False
+
+
 def _ahora() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -198,6 +262,8 @@ def verificar(ruta: Path) -> list[str]:
     previo = CEROS
     autorizadas: set[int] = set()
     con_resultado: set[int] = set()
+    objetivos_de: dict[int, list[str]] = {}
+    terminadas: set[int] = set()  # con resultado y sin cancelar: las que un hallazgo puede citar (F8.1 §2.2)
     salidas = ruta.with_suffix("")
     for i, linea in enumerate((x for x in crudo.split(b"\n") if x), start=1):
         try:
@@ -218,6 +284,8 @@ def verificar(ruta: Path) -> list[str]:
         tipo = d.get("tipo")
         if tipo == "autorizada":
             autorizadas.add(i)
+            objs = d.get("objetivos")
+            objetivos_de[i] = [o for o in objs if isinstance(o, str)] if isinstance(objs, list) else []
         elif tipo == "resultado":
             de = d.get("de")
             if not isinstance(de, int) or isinstance(de, bool) or de not in autorizadas:
@@ -226,7 +294,40 @@ def verificar(ruta: Path) -> list[str]:
                 errores.append(f"línea {i}: segundo resultado para la línea {de}")
             else:
                 con_resultado.add(de)
+                if d.get("cancelada") is not True:
+                    terminadas.add(de)
             errores += _verificar_salida(i, d.get("salida"), salidas)
+        elif tipo == "hallazgo":
+            errores += _verificar_hallazgo(i, d, terminadas, objetivos_de)
+    return errores
+
+
+def _verificar_hallazgo(
+    i: int, d: dict[str, Any], terminadas: set[int], objetivos_de: dict[int, list[str]]
+) -> list[str]:
+    """F8.1 §2.5: severidad, textos, evidencias terminadas anteriores y objetivo cubierto."""
+    errores: list[str] = []
+    if d.get("severidad") not in SEVERIDADES:
+        errores.append(f"línea {i}: severidad de hallazgo inválida")
+    for campo in ("titulo", "objetivo", "descripcion"):
+        valor = d.get(campo)
+        if not isinstance(valor, str) or not valor.strip():
+            errores.append(f"línea {i}: el hallazgo no tiene '{campo}'")
+    citas = d.get("evidencias")
+    if not isinstance(citas, list) or not citas:
+        return [*errores, f"línea {i}: el hallazgo no cita evidencias"]
+    objetivos: list[str] = []
+    citas_validas = True
+    for n in citas:
+        if not isinstance(n, int) or isinstance(n, bool) or n not in terminadas:
+            citas_validas = False
+            errores.append(f"línea {i}: el hallazgo cita la evidencia {n!r}, que no es una llamada terminada anterior")
+        else:
+            objetivos += objetivos_de.get(n, [])
+    objetivo = d.get("objetivo")
+    # Con citas válidas, el objetivo debe estar cubierto; sin objetivos en ellas, no lo está.
+    if citas_validas and isinstance(objetivo, str) and not objetivo_cubierto(objetivo, objetivos):
+        errores.append(f"línea {i}: el objetivo del hallazgo no aparece en sus evidencias")
     return errores
 
 

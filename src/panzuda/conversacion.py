@@ -483,7 +483,7 @@ class Conversacion:
                 registrar("denegada_politica", motivo)
             return self._fallo(llamada, f"Denegado: {motivo}.", avisar), False
 
-        evidencias, n_autorizada = None, 0
+        evidencias, n_autorizada, con_resultado = None, 0, False
         if es_red:
             # Sin await entre la segunda revisión y la línea autorizada (F8 §2.6, paso 3).
             motivo_red = politica.revisar_red(herramienta, args)
@@ -525,9 +525,18 @@ class Conversacion:
                         duracion_s=time.monotonic() - inicio,
                         salida=None if cancelada else salida,
                     )
+                    con_resultado = True
                 except OSError as e:
                     avisar(AvisoEvidencia(f"no se pudo registrar el resultado: {e.strerror or e}"))
         contenido = truncar(opciones.redactar(salida))
+        if evidencias is not None:
+            # F8.1 §2.1: delante, para que el truncado no lo corte.
+            marca = (
+                f"[evidencia {n_autorizada}]"
+                if con_resultado
+                else (f"[evidencia {n_autorizada} sin resultado registrado: no se puede citar]")
+            )
+            contenido = f"{marca}\n{contenido}"
         avisar(ResultadoHerramienta(herramienta.nombre, ok, _resumen(contenido)))
         return contenido, False
 
