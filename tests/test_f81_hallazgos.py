@@ -318,12 +318,15 @@ async def turno_hallazgo(
     from panzuda.repl import turno
 
     testigo = tmp_path / "testigo"
+    # Sin regla para el escaneo: en Windows su comando (rutas C:\...) no es "simple" y una regla permitir no lo
+    # cubre (F5.5), así que siempre se pregunta. Se contesta "s" en todas las plataformas.
+    reglas = f"permitir=[{permitir_extra.lstrip(', ')}]\n" if permitir_extra else ""
     estado, prov, salida = preparar(
         tmp_path,
-        f"permitir=['escaneo(*)'{permitir_extra}]\n" + toml_extra + toml_escaner(programas, testigo),
+        reglas + toml_extra + toml_escaner(programas, testigo),
         pasos_hallazgo(sev),
         permisos=permisos,
-        respuestas=respuestas,
+        respuestas=(("s",) if permisos == "preguntar" else ()) + tuple(respuestas),
     )
     await cargar(estado, tmp_path)
     await turno(estado, "escanea y registra")
@@ -348,14 +351,14 @@ async def test_vista_previa_saneada(tmp_path: Path, programas: Path) -> None:
     testigo = tmp_path / "testigo"
     estado, _, salida = preparar(
         tmp_path,
-        "permitir=['escaneo(*)']\n" + toml_escaner(programas, testigo),
+        toml_escaner(programas, testigo),
         [
             [llamada("1", "escaneo", objetivo="10.20.0.7")],
             [llamada("2", NOMBRE, **args_hallazgo(titulo=titulo))],
             texto("ok"),
         ],
         permisos="preguntar",
-        respuestas=("n",),
+        respuestas=("s", "n"),  # escaneo sí, hallazgo no (sin regla para el escaneo, como en turno_hallazgo)
     )
     await cargar(estado, tmp_path)
     await turno(estado, "x")
