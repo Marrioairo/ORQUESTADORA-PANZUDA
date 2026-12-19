@@ -2,6 +2,13 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.6.0] - 2026-12-16 · F4.6: cadena continua
+
+### Añadido
+- **`"*"` en `respaldo`:** entran en la cadena todos los modelos declarados de todos los perfiles, en el orden del archivo, después de los que nombres.
+- **El modelo elegido no sale de la cadena:** la cadena se conserva entre turnos y, tras un salto, se puede volver al modelo que elegiste. `/model` lo cambia.
+- **Espera cuando fallan todos:** si en una vuelta fallan todos y alguno por límite o caída, se espera (10 s, 20 s, 40 s… hasta 300 s por espera) y se reintenta, sin volver a llamar a los que fallaron por saldo o clave. Tope de tiempo real `espera_respaldo_max_s` (1800 s por defecto; 0 lo desactiva). Ctrl+C cancela.
+
 ## [0.5.0] - 2026-12-16 · F4.5: Claude y respaldo entre proveedores
 
 ### Añadido

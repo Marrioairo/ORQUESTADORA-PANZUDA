@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TypeVar
@@ -47,7 +48,7 @@ from panzuda.conversacion import (
 )
 from panzuda.herramientas import Contexto, registro_completo
 from panzuda.herramientas.rutas import Confinamiento
-from panzuda.mensajes import CambioProveedor, ErrorProveedor, RazonamientoDelta, TextoDelta, Uso
+from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
 from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
 from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
@@ -85,6 +86,10 @@ AVISO_AUTOMATICO = (
 
 
 class Estado:
+    # Espera entre vueltas del respaldo (F4.6 §2.3); las pruebas la sustituyen para no esperar de verdad.
+    dormir: Callable[[float], Awaitable[None]] = staticmethod(asyncio.sleep)
+    reloj: Callable[[], float] = staticmethod(time.monotonic)
+
     def __init__(
         self,
         config: Config,
@@ -118,6 +123,10 @@ class Estado:
         self.modelo: str | None = None
         self._fabrica = fabrica
         self._proveedores: dict[str, Provider] = {}
+        # F4.6: modelo elegido por el usuario y cadena de respaldo que se conserva entre turnos.
+        self.principal: str | None = None
+        self._cadena: ProveedorConRespaldo | None = None
+        self._clave_cadena: tuple[object, ...] | None = None
         # Todas las claves cargadas se redactan, no solo la del perfil en uso (spec §3.3).
         for perfil in config.perfiles.values():
             try:
@@ -236,22 +245,34 @@ class Estado:
         return self._proveedores[nombre]
 
     def proveedor_turno(self) -> Provider:
-        """Proveedor del modelo activo; con ``respaldo`` en la config, envuelto en la cadena (F4.5 §3)."""
+        """Proveedor del modelo activo; con ``respaldo``, la cadena persistente (F4.5 §3 y F4.6 §2.2).
+
+        La cadena se reconstruye solo si cambia su clave (principal, cadena, URLs fijadas o tope de espera),
+        y entonces conserva como activo el eslabón de la etiqueta actual.
+        """
         assert self.perfil and self.modelo
-        principal = self.proveedor(self.perfil)
         if not self.config.respaldo:
-            return principal
-        modo = self.config.perfiles[self.perfil].herramientas
-        eslabones = [Eslabon(self.etiqueta, principal, self.modelo, modo)]
-        for texto in self.config.respaldo:
-            perfil, modelo = separar_modelo(texto, self.config.perfiles)
-            etiqueta = f"{perfil}:{modelo}"
-            if etiqueta != self.etiqueta and all(e.etiqueta != etiqueta for e in eslabones):
-                herramientas = self.config.perfiles[perfil].herramientas
-                eslabones.append(Eslabon(etiqueta, self.proveedor(perfil), modelo, herramientas))
-        cadena = ProveedorConRespaldo(eslabones)
-        cadena.al_cambiar = self._cambiar_por_respaldo
-        return cadena
+            return self.proveedor(self.perfil)
+        etiquetas = self.config.cadena(self.principal or self.etiqueta)
+        espera = self.config.espera_respaldo_max_s
+        clave = (tuple(etiquetas), tuple(sorted(self.urls.items())), espera)
+        if self._cadena is None or clave != self._clave_cadena:
+            self._cadena = ProveedorConRespaldo(
+                [self._eslabon(e) for e in etiquetas],
+                espera_max_s=espera,
+                dormir=lambda segundos: self.dormir(segundos),
+                reloj=lambda: self.reloj(),
+                activo=self.etiqueta,
+            )
+            self._cadena.al_cambiar = self._cambiar_por_respaldo
+            self._clave_cadena = clave
+        elif self._cadena.etiqueta_activa != self.etiqueta:
+            self._cadena.fijar_activo(self.etiqueta)  # /model tras un salto: manda la elección del usuario
+        return self._cadena
+
+    def _eslabon(self, etiqueta: str) -> Eslabon:
+        perfil, modelo = separar_modelo(etiqueta, self.config.perfiles)
+        return Eslabon(etiqueta, self.proveedor(perfil), modelo, self.config.perfiles[perfil].herramientas)
 
     def _cambiar_por_respaldo(self, etiqueta: str) -> None:
         """El cambio se queda y se registra en la sesión (F4.5 §3.2).
@@ -261,7 +282,7 @@ class Estado:
         """
         if self.conversacion.uso_pendiente:
             self.persistir()
-        self.elegir_modelo(etiqueta)
+        self._activar(*separar_modelo(etiqueta, self.config.perfiles))  # el principal no cambia (F4.6 §2.2)
 
     def contexto(self) -> Contexto:
         return Contexto(
@@ -298,7 +319,12 @@ class Estado:
         )
 
     def elegir_modelo(self, texto: str, registrar: bool = True) -> None:
+        """Elección del usuario (/model, --model, reanudar): fija el principal y el activo."""
         perfil, modelo = separar_modelo(texto, self.config.perfiles)
+        self.principal = f"{perfil}:{modelo}"
+        self._activar(perfil, modelo, registrar)
+
+    def _activar(self, perfil: str, modelo: str, registrar: bool = True) -> None:
         cambia = (perfil, modelo) != (self.perfil, self.modelo)
         self.perfil, self.modelo = perfil, modelo
         if registrar and cambia and self.sesion is not None and not self.guardado_roto:
@@ -340,6 +366,14 @@ class Pintor:
             self._cambiar(None)
             marca = "[green]  ✓[/]" if evento.ok else "[red]  ✗[/]"
             self._c.print(f"{marca} [dim]{_seguro(self._r, evento.resumen)}[/]", emoji=False)
+        elif isinstance(evento, EsperaProveedor):
+            self._cambiar(None)
+            e = evento.error
+            aviso = (
+                f"Aviso: fallaron todos los modelos ({e.tipo}: {e.mensaje}). "
+                f"Reintento {evento.intento} en {evento.segundos:g} s; Ctrl+C cancela."
+            )
+            self._c.print(f"[yellow]{_seguro(self._r, aviso)}[/]", emoji=False)
         elif isinstance(evento, CambioProveedor):
             self._cambiar(None)
             e = evento.error

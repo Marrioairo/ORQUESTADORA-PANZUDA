@@ -16,6 +16,7 @@ from panzuda.mensajes import (
     BloquesProveedor,
     CambioProveedor,
     ErrorProveedor,
+    EsperaProveedor,
     Evento,
     Fin,
     LlamadaHerramienta,
@@ -345,7 +346,7 @@ class Conversacion:
                 uso = evento
             elif isinstance(evento, BloquesProveedor):
                 r.extra = {evento.proveedor: evento.bloques}
-            elif isinstance(evento, CambioProveedor):
+            elif isinstance(evento, CambioProveedor | EsperaProveedor):
                 # El respaldo repite el paso con otro proveedor: lo recibido hasta aquí se descarta.
                 r, texto, razonamiento, uso = _Respuesta(), [], [], None
             elif isinstance(evento, ErrorProveedor):

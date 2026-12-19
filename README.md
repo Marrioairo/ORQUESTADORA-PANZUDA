@@ -20,6 +20,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F3 | Edición y ejecución con permisos |
 | F4 | Sesiones, contexto del proyecto y modo no interactivo |
 | F4.5 | Claude (API de Anthropic) y respaldo automático entre proveedores |
+| F4.6 | Cadena con todos los proveedores y espera cuando fallan todos |
 | F5 | Orquestador de sub-agentes (planificador, trabajador y revisor Goldfish) |
 | F6 | Integración con BUKI OS / Krishna Security |
 
@@ -57,7 +58,9 @@ Reglas de seguridad:
 ### Claude y respaldo
 - El perfil `tipo = "anthropic"` necesita créditos de **Claude Console**; la suscripción de claude.ai no sirve para la API. Para la credencial, usa `ant auth login` (y quita `clave_env`) o define `ANTHROPIC_API_KEY`.
 - `respaldo = ["claude:claude-opus-5-5", ...]` en el nivel superior: si el modelo activo se queda sin saldo, rechaza la clave, aplica un límite o se cae, panzuda repite el paso con el siguiente de la lista, te avisa y se queda con él.
-- La cadena es el modelo activo seguido de `respaldo`. Si quieres poder volver a tu modelo principal después de un salto, inclúyelo también en `respaldo`.
+- Puedes agregar **todos los proveedores que quieras**: cualquier API compatible con OpenAI (DeepSeek, OpenRouter, Groq, Mistral, Together, xAI, Gemini, vLLM, LM Studio…), Ollama o Anthropic. Con `"*"` en `respaldo` entran en la cadena todos los modelos que declares en `modelos`, sin nombrarlos uno a uno.
+- Tu modelo elegido (con `/model` o `modelo_por_defecto`) sigue siempre en la cadena: tras un salto se puede volver a él.
+- Si fallan todos a la vez por un límite o una caída, la tarea espera y reintenta sola (hasta `espera_respaldo_max_s`, 30 min por defecto). Si el fallo es de los que esperar no arregla (saldo, clave), avisa enseguida.
 
 ## Uso
 ```
