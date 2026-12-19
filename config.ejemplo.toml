@@ -11,6 +11,8 @@ permisos = "preguntar"   # solo_lectura | preguntar | automatico (también --per
 # de tu equipo o tu red). También --privacidad, /privacidad y .panzuda/privacidad.toml en cada proyecto
 # (nivel = "local"); manda el más restrictivo y nunca se baja por debajo del de la config o el proyecto.
 # privacidad = "abierta"
+# Comando de pruebas (F10): va en .panzuda/pruebas.toml de cada proyecto (comando = "pytest -q", timeout_s = 600),
+# no aquí. Uno que venga en un repositorio no se usa hasta aceptarlo con /pruebas aceptar.
 # Alcance autorizado (F8): sin él, las herramientas de red no se ejecutan. Debe estar FUERA del proyecto.
 # alcance = "C:/pentest/cliente-x/alcance.toml"   # o --alcance RUTA, o /alcance cargar RUTA
 

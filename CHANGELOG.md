@@ -2,6 +2,20 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.13.0] - 2026-12-19 · F10: registro de cambios, /deshacer y bucle de pruebas
+
+### Añadido
+- **Registro de cambios:** `editar` y `escribir_archivo` guardan el contenido previo de cada archivo, agrupado por turno (también los sub-agentes). Sin git.
+- **`/deshacer`** restaura los bytes exactos (BOM y CRLF incluidos) del último turno con cambios y borra los archivos creados; repetirlo retrocede. La siguiente petición avisa al modelo de qué se deshizo.
+- **`/diff`** y **`/diff todo`**: cambios del último turno o de la sesión.
+- **Comando de pruebas** en `.panzuda/pruebas.toml` (`comando`, `timeout_s`) o con `/pruebas comando`; se anuncia al modelo en el prompt de sistema.
+- **`/pruebas auto [N]`:** bucle que ejecuta las pruebas tras un turno con cambios y devuelve los fallos al modelo hasta N correcciones, probando tras cada una. `/pruebas correr` las ejecuta a mano.
+
+### Seguridad
+- Un comando de pruebas que viene en el repositorio queda **propuesto** hasta que el usuario lo acepta (`/pruebas aceptar`); la aceptación se recuerda por la huella del comando y un cambio obliga a aceptarlo de nuevo. Un registro de aceptaciones ilegible no acepta nada.
+- Las pruebas se ejecutan siempre a través de `ejecutar_comando` y la política de permisos (reglas `denegar`, programas de red, modo `solo_lectura`, confirmación), y Ctrl+C las cancela.
+- `/deshacer` vuelve a comprobar el confinamiento y el contenido: no escribe fuera del directorio ni a través de un enlace cambiado, y no pisa un archivo que cambió después.
+
 ## [0.12.0] - 2026-12-19 · F9: modo privado por proyecto
 
 ### Añadido

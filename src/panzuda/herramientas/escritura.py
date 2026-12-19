@@ -44,6 +44,7 @@ class _Texto:
     contenido: str
     bom: bool
     crlf: bool
+    crudo: bytes = b""  # bytes leídos: el original que guarda el registro de cambios (F10 §2.1)
 
 
 def _resolver(ctx: Contexto, ruta: str) -> tuple[Path, str]:
@@ -69,10 +70,15 @@ def _leer_texto(real: Path, ruta: str) -> _Texto:
         texto = datos[len(_BOM) :].decode("utf-8") if bom else datos.decode("utf-8")
     except UnicodeDecodeError:
         raise ErrorHerramienta(f"'{ruta}' no es UTF-8; no se edita.") from None
-    return _Texto(texto, bom, "\r\n" in texto)
+    return _Texto(texto, bom, "\r\n" in texto, datos)
 
 
-def _escribir_atomico(real: Path, contenido: str, bom: bool) -> None:
+def _escribir_atomico(real: Path, contenido: str, bom: bool) -> bytes:
+    """Escribe el texto de forma atómica y devuelve los bytes escritos (F10 §2.1)."""
+    return escribir_bytes_atomico(real, (_BOM if bom else b"") + contenido.encode("utf-8"))
+
+
+def escribir_bytes_atomico(real: Path, datos: bytes) -> bytes:
     """Escribe en un temporal del mismo directorio y lo renombra; conserva los permisos si existía."""
     # Un archivo nuevo recibe los permisos normales (0666 & ~umask), no los 0600 de mkstemp.
     modo = stat.S_IMODE(real.stat().st_mode) if real.exists() else 0o666 & ~_UMASK
@@ -80,7 +86,7 @@ def _escribir_atomico(real: Path, contenido: str, bom: bool) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f".{real.name}.", suffix=".tmp", dir=real.parent)
     try:
         with os.fdopen(fd, "wb") as f:
-            f.write((_BOM if bom else b"") + contenido.encode("utf-8"))
+            f.write(datos)
         os.chmod(tmp, modo)
         os.replace(tmp, real)
     except BaseException:
@@ -89,6 +95,28 @@ def _escribir_atomico(real: Path, contenido: str, bom: bool) -> None:
         except OSError:
             pass
         raise
+    return datos
+
+
+def _escribir_registrado(
+    ctx: Contexto, real: Path, rel: str, original: _Texto | None, contenido: str, bom: bool
+) -> None:
+    """Escribe pasando por el registro de cambios si lo hay (F10 §2.1): sin registro no hay escritura."""
+    cambios = ctx.cambios
+    if cambios is None:
+        _escribir_atomico(real, contenido, bom)
+        return
+    actual = original.crudo if original is not None else None
+    marca = cambios.antes_de_escribir(rel, actual)
+    try:
+        escritos = _escribir_atomico(real, contenido, bom)
+    except BaseException:
+        cambios.anular(marca)
+        raise
+    if escritos == actual:
+        cambios.anular(marca)  # escribir lo mismo no cuenta como cambio
+    else:
+        cambios.confirmar(marca, escritos)
 
 
 def diff_unificado(antes: str, despues: str, rel: str, nuevo: bool = False) -> str:
@@ -155,7 +183,7 @@ def _vista_editar(args: dict[str, Any], ctx: Contexto) -> str:
 async def _editar(args: dict[str, Any], ctx: Contexto) -> str:
     def hacer() -> str:
         real, rel, original, nuevo = _preparar_edicion(args, ctx)
-        _escribir_atomico(real, nuevo, original.bom)
+        _escribir_registrado(ctx, real, rel, original, nuevo, original.bom)
         diff = diff_unificado(original.contenido, nuevo, rel)
         mas, menos = _contar(diff)
         return f"Editado {rel} (+{mas} −{menos} líneas).\n{diff}"
@@ -217,7 +245,7 @@ async def _escribir_archivo(args: dict[str, Any], ctx: Contexto) -> str:
     def hacer() -> str:
         real, rel, original, contenido = _preparar_escritura(args, ctx)
         bom = original.bom if original else args["contenido"].startswith(_BOM_TEXTO)
-        _escribir_atomico(real, contenido, bom)
+        _escribir_registrado(ctx, real, rel, original, contenido, bom)
         lineas = len(contenido.splitlines())
         if original is None:
             return f"Creado {rel} ({lineas} líneas)."

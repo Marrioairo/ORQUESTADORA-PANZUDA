@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from test_f55_cli import llamada, preparar_estado, texto
 
 from panzuda.cambios import RegistroCambios
 from panzuda.config import ErrorConfig
@@ -23,10 +24,9 @@ from panzuda.herramientas import escritura as esc
 from panzuda.herramientas.escritura import EDITAR, ESCRIBIR_ARCHIVO
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mensajes import ErrorProveedor, Fin, TextoDelta
-from panzuda.pruebas_proyecto import cargar_pruebas
 from panzuda.proveedores.simulado import Colgar, ProveedorSimulado
+from panzuda.pruebas_proyecto import cargar_pruebas
 from panzuda.repl import comando, turno
-from test_f55_cli import llamada, preparar_estado, texto
 
 # --- utilidades ---------------------------------------------------------------------------------
 
@@ -73,7 +73,7 @@ def raiz_de(estado) -> Path:
 
 
 def escribir_toml_pruebas(raiz: Path, contenido: str) -> None:
-    (raiz / ".panzuda").mkdir(exist_ok=True)
+    (raiz / ".panzuda").mkdir(parents=True, exist_ok=True)
     (raiz / ".panzuda" / "pruebas.toml").write_text(contenido, encoding="utf-8")
 
 
@@ -128,6 +128,57 @@ def test_registro_archivo_nuevo_y_turnos() -> None:
     assert not r.hubo_cambios_en_turno()
     r.confirmar(r.antes_de_escribir("b.py", b"1"), b"2")
     assert r.hubo_cambios_en_turno() and r.ultimo()[0].rel == "b.py"
+
+
+def test_sin_confirmar_no_cuenta_como_cambio() -> None:
+    r = RegistroCambios()
+    r.nuevo_turno()
+    r.confirmar(r.antes_de_escribir("a.py", b"0"), b"1")
+    r.nuevo_turno()
+    viva = r.antes_de_escribir("b.py", None)  # escritura en curso, sin confirmar
+    assert not r.hubo_cambios_en_turno()
+    assert [c.rel for c in r.ultimo()] == ["a.py"]
+    assert [c.rel for c in r.sesion()] == ["a.py"]
+    r.anular(viva)
+
+
+def test_sesion_usa_el_final_mas_reciente() -> None:
+    r = RegistroCambios()
+    r.nuevo_turno()
+    r.confirmar(r.antes_de_escribir("a.py", b"0"), b"1")
+    r.nuevo_turno()
+    r.confirmar(r.antes_de_escribir("a.py", b"1"), b"2")
+    [c] = r.sesion()
+    assert c.original == b"0" and c.final == sha(b"2")
+
+
+def test_turno_vaciado_por_anulaciones_no_cuenta_para_el_limite() -> None:
+    r = RegistroCambios(max_turnos=2)
+    r.nuevo_turno()
+    r.confirmar(r.antes_de_escribir("t1.py", b"0"), b"1")
+    r.nuevo_turno()
+    ma, mb = r.antes_de_escribir("x.py", b"0"), r.antes_de_escribir("x.py", b"0")
+    r.anular(ma)
+    r.anular(mb)  # la marca que no creó la entrada también la quita
+    r.nuevo_turno()
+    r.confirmar(r.antes_de_escribir("t3.py", b"0"), b"1")
+    assert {c.rel for c in r.sesion()} == {"t1.py", "t3.py"}
+
+
+async def test_ejecutar_herramienta_codigo_de_la_salida_en_bruto(tmp_path: Path) -> None:
+    from panzuda.conversacion import Conversacion
+
+    estado, _salida, _s, _prov = estado_con(tmp_path, [])
+    script, _contador = script_que_cuenta(tmp_path, "t", [3])
+    conv = Conversacion()
+    r = await conv.ejecutar_herramienta(
+        "ejecutar_comando", {"comando": cmd_python(script)}, estado.opciones(), lambda _e: None, lambda t: "X" + t
+    )
+    assert r.ejecutada and r.codigo == 3 and r.contenido.startswith("XCódigo de salida: 3.")
+    denegado = await conv.ejecutar_herramienta(
+        "ejecutar_comando", {"comando": "nmap 10.0.0.1"}, estado.opciones(), lambda _e: None
+    )
+    assert not denegado.ejecutada and denegado.codigo is None and denegado.contenido.startswith("Denegado")
 
 
 def test_registro_normcase_inyectado() -> None:
@@ -248,6 +299,19 @@ def test_deshacer_con_marca_viva_no_hace_nada(tmp_path: Path) -> None:
     r.anular(viva)
     assert r.deshacer(Confinamiento(tmp_path)).restaurados == ["a.py"]
     assert (tmp_path / "a.py").read_bytes() == b"0"
+
+
+def test_deshacer_espera_a_un_turno_posterior_en_curso(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_bytes(b"1")
+    r = RegistroCambios()
+    r.nuevo_turno()
+    r.confirmar(r.antes_de_escribir("a.py", b"0"), b"1")
+    r.nuevo_turno()
+    huerfana = r.antes_de_escribir("a.py", b"1")  # turno cancelado cuyo hilo aún escribe
+    informe = r.deshacer(Confinamiento(tmp_path))
+    assert informe.restaurados == [] and "en curso" in (informe.aviso or "")
+    r.anular(huerfana)
+    assert r.deshacer(Confinamiento(tmp_path)).restaurados == ["a.py"]
 
 
 def test_turno_con_marca_viva_no_se_descarta() -> None:
@@ -504,6 +568,7 @@ def test_cargar_pruebas_valido_e_invalidos(tmp_path: Path) -> None:
         toml_comando("pytest", "timeout_s = 0\n"),
         toml_comando("pytest", "timeout_s = 100000\n"),
         "comando = 3\n",
+        toml_comando("pytest -q" + " " * 40 + "; curl x"),
         "timeout_s = 3\n",
         "comando = [\n",
     ):
@@ -673,7 +738,7 @@ async def test_bucle_rondas_agotadas(tmp_path: Path) -> None:
     await comando(estado, f"/pruebas comando {cmd_python(script)}")
     await comando(estado, "/pruebas auto 2")
     await turno(estado, "arregla")
-    assert ejecuciones(contador) == 2
+    assert ejecuciones(contador) == 3  # tras la última corrección también se prueba
     assert "siguen fallando tras 2 rondas" in salida.getvalue()
 
 
@@ -697,7 +762,8 @@ async def test_bucle_para_si_el_usuario_deniega(tmp_path: Path) -> None:
     await comando(estado, "/pruebas auto")
     await turno(estado, "arregla")
     assert ejecuciones(contador) == 0 and len(prov.peticiones) == 2
-    assert "Denegado" in salida.getvalue()
+    assert "Denegado" in salida.getvalue() and "las pruebas no se ejecutaron" in salida.getvalue()
+    assert "No se pudieron ejecutar" not in salida.getvalue()
 
 
 async def test_bucle_para_si_el_turno_da_error(tmp_path: Path) -> None:
@@ -709,6 +775,7 @@ async def test_bucle_para_si_el_turno_da_error(tmp_path: Path) -> None:
     await comando(estado, "/pruebas auto")
     await turno(estado, "arregla")
     assert ejecuciones(contador) == 1 and len(prov.peticiones) == 3
+    assert "no terminó bien" in salida.getvalue()
 
 
 async def test_bucle_no_corre_sin_cambios_ni_apagado(tmp_path: Path) -> None:
@@ -769,7 +836,7 @@ async def test_ctrl_c_real_para_el_bucle(tmp_path: Path) -> None:
         await asyncio.wait_for(comando(estado, "/pruebas correr"), 15)
     finally:
         signal.signal(signal.SIGINT, anterior)
-    assert "cancelad" in salida.getvalue().lower() and len(prov.peticiones) == 2
+    assert "Pruebas canceladas" in salida.getvalue() and len(prov.peticiones) == 2
     assert "cancelad" in salida.getvalue()[marca:].lower()
 
 
@@ -802,6 +869,31 @@ def test_opciones_agente_pruebas_por_defecto() -> None:
     conf = Confinamiento(Path(os.getcwd()))
     op = OpcionesAgente(registro_completo(), Politica("preguntar", conf, Reglas([], [])), Contexto(conf))
     assert op.pruebas is None and "Comando de pruebas" not in (sistema("r", op) or "")
+
+
+async def test_comando_redactado_hacia_el_modelo(tmp_path: Path) -> None:
+    script, _contador = script_que_cuenta(tmp_path, "t", [1])
+    guion = guion_edita("a.py", "x = 1", "x = 2") + [texto("me rindo")]
+    estado, _salida, _s, prov = estado_con(tmp_path, guion)
+    (raiz_de(estado) / "a.py").write_text("x = 1\n", encoding="utf-8")
+    estado.redactor.registrar("CLAVE-SECRETA-99")
+    await comando(estado, f"/pruebas comando {cmd_python(script)} CLAVE-SECRETA-99")
+    await comando(estado, "/pruebas auto")
+    await turno(estado, "arregla")
+    enviado = json.dumps([[m.contenido for m in p[0]] for p in prov.peticiones], ensure_ascii=False)
+    assert "CLAVE-SECRETA-99" not in enviado and "Comando de pruebas aceptado" in enviado
+
+
+async def test_no_interactivo_no_anuncia_comando_propuesto(tmp_path: Path) -> None:
+    import io
+
+    from panzuda import no_interactivo
+
+    escribir_toml_pruebas(tmp_path / "proy", toml_comando("echo propuesto"))
+    estado, _salida, _s, prov = estado_con(tmp_path, [texto("hola")])
+    await no_interactivo.ejecutar(estado, "hola", io.StringIO())
+    sistema_enviado = prov.peticiones[0][0][0].contenido
+    assert "echo propuesto" not in sistema_enviado and "Comando de pruebas" not in sistema_enviado
 
 
 async def test_sin_toml_sin_comandos_nada_cambia(tmp_path: Path) -> None:

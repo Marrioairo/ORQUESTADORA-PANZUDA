@@ -168,17 +168,20 @@ Sin un comando activo, `correr` y `auto` dan un error que explica cómo definirl
 Tras un turno del REPL con `ok` y con cambios registrados en ese turno, si el modo automático está activo:
 
 ```
-para ronda en 1..N:
+ronda = 0
+repetir:
     r = ejecutar las pruebas (ejecutar_comando, con política y confirmación), dentro de ejecutar_cancelable
-    si se canceló                        → «Bucle de pruebas cancelado.» y se para
-    si not r.ejecutada (denegada)        → se avisa con el motivo y se para
+    si se canceló                        → «Pruebas canceladas.» y se para
+    si not r.ejecutada (denegada)        → se para (el motivo ya se mostró)
     si r.codigo == 0                     → «✓ Las pruebas pasan.» y se para
-    si r.codigo no es None               → es un fallo: sigue
-    en otro caso (Error: …, Tiempo agotado …) → «No se pudieron ejecutar las pruebas: …» y se para (no va al modelo)
+    si r.codigo is None (Error: …, Tiempo agotado …) → «No se pudieron ejecutar las pruebas: …» y se para (no va al modelo)
+    si ronda == N                        → «Las pruebas siguen fallando tras N rondas.» y se para
+    ronda += 1
     nuevo_turno(); turno(estado, mensaje_de_fallo(ronda, N, cmd, r.contenido))
     si el turno falló, se canceló o not hubo_cambios_en_turno() → se avisa y se para
-tras N rondas sin pasar → «Las pruebas siguen fallando tras N rondas.»
 ```
+
+N es el número de **correcciones**. Las pruebas se ejecutan otra vez tras cada una, incluida la última, así que hay como mucho N + 1 ejecuciones. Si no, la última corrección quedaría sin probar.
 
 - **Ejecución con permiso (m1):**
   - Un método nuevo y público, `Conversacion.ejecutar_herramienta(nombre, args, opciones, avisar, recortar) -> ResultadoEjecucion(ejecutada: bool, codigo: int | None, contenido: str)`, construye un `LlamadaHerramienta(id="pruebas-<n>", nombre, argumentos_json)` y llama al `_ejecutar` existente: validación, alcance, política, confirmación, ejecución y redacción. No se duplica la lógica de permisos.
@@ -205,6 +208,7 @@ tras N rondas sin pasar → «Las pruebas siguen fallando tras N rondas.»
 - **Memoria:** el registro se pierde al cerrar panzuda.
 - **Ventana entre comprobar y restaurar:** otro proceso puede cambiar el archivo entre la comprobación del hash y la escritura. Es la misma ventana que ya tienen `editar` y `escribir_archivo`.
 - **La aceptación del comando de pruebas cubre la cadena, no el código que ejecuta** (`conftest.py`, scripts del repositorio) ni `timeout_s`.
+- **Cachés de bytecode:** si una corrección deja el archivo del mismo tamaño y llega en el mismo segundo que la anterior, Python puede reutilizar un `.pyc` viejo. Pasó en la prueba de extremo a extremo con un servidor falso instantáneo, no con un modelo real. Para un bucle muy rápido, conviene `python -B` o `PYTHONDONTWRITEBYTECODE=1` en el comando.
 - **El bucle confía en el código de salida:** un comando de pruebas que siempre devuelve 0 «pasa».
 
 ### 2.8 Versión
@@ -343,3 +347,16 @@ Sin Blocker ni Major. Se corrigieron estos Minor y Nit:
 | 2: un `confirmar` sobre un turno ya sacado de la pila | `/deshacer` no actúa si hay marcas vivas, y esos turnos no se descartan. Pruebas. |
 | 3: qué cuenta como cambio con marcas vivas | Solo `final is not None`. |
 | Nits | Motivos de conflicto unificados, frase sobre la carrera matizada, `normcase` inyectado en el paso 1 y `dir_datos` sale de `panzuda.sesiones`. |
+
+## 7. Revisión Goldfish de la diff (APTA)
+
+Sin Blocker ni Major. Correcciones:
+
+| Hallazgo | Corrección |
+|---|---|
+| Minor 1: un turno posterior con una escritura huérfana podía pisar lo deshecho | `/deshacer` no actúa si cualquier turno de la pila tiene marcas vivas. Prueba. |
+| Minor 2: el comando de pruebas iba sin redactar al modelo | Se redacta en el prompt de sistema y en el mensaje de fallo. Prueba. |
+| Minor 3: comando camuflado con espacios | Se rechazan tres o más espacios seguidos. Prueba. |
+| Minor 4: faltaba la prueba de `-p` | `no_interactivo` no anuncia un comando propuesto. Prueba. |
+| Minor 5: la prueba de Ctrl+C discriminaba poco | Ahora exige «Pruebas canceladas». |
+| Nits | Se aceptan: `pruebas_timeout` es un gancho para las pruebas, `/diff` solo lee dentro de la raíz con salida redactada, el JSON corrupto falla cerrado. |

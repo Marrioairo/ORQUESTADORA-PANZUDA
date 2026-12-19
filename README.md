@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada.
+**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija.
 
 | Fase | Contenido |
 |---|---|
@@ -25,6 +25,8 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F5.5 | Agentes externos por CLI y herramientas CLI declarativas |
 | F5.6 | Cliente MCP por stdio (Burp Suite vía el proxy stdio de PortSwigger) |
 | F8 | Alcance obligatorio para las herramientas de red y registro de evidencias |
+| F9 | Modo privado por proyecto |
+| F10 | Registro de cambios, `/deshacer`, `/diff` y bucle de pruebas |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -144,6 +146,22 @@ Para trabajar con código o datos de clientes sin que salgan hacia una API en la
   - En nivel distinto de `abierta`, las conexiones a destinos locales ignoran `HTTP(S)_PROXY` y también `SSL_CERT_FILE`/`SSL_CERT_DIR`.
   - El nivel del proyecto se lee al arrancar. Si un comando borra `.panzuda/privacidad.toml`, la sesión en curso no baja, pero la siguiente sí.
 
+### Cambios, `/deshacer` y bucle de pruebas (F10)
+- **`/diff`** muestra lo que cambiaron `editar` y `escribir_archivo` en el último turno; **`/diff todo`**, en toda la sesión.
+- **`/deshacer`** devuelve esos archivos a como estaban antes del último turno con cambios. Repítelo para retroceder más. No necesita git.
+  - Si un archivo cambió después por otra vía (un comando, tu editor), se salta y no se toca.
+  - Lo que cambian `ejecutar_comando`, los agentes externos, las herramientas CLI o MCP no se registra.
+  - El registro vive en memoria: se pierde al cerrar panzuda y con `/sesion nueva`.
+- **Comando de pruebas** del proyecto en `.panzuda/pruebas.toml`:
+  ```toml
+  comando = "pytest -q"
+  timeout_s = 600   # opcional
+  ```
+  - Por seguridad, un comando que viene en el repositorio **no se usa hasta que lo aceptas** con `/pruebas aceptar`. Si el comando cambia, hay que volver a aceptarlo. Aceptar la cadena no revisa el código que ejecuta (`conftest.py`, scripts).
+  - Siempre pasa por los permisos de `ejecutar_comando`: en `preguntar` ves `$ comando` y decides.
+  - `/pruebas comando <cmd>` fija uno para la sesión, sin aceptación.
+- **`/pruebas auto [N]`** activa el bucle: tras un turno que cambió archivos, panzuda ejecuta las pruebas; si fallan, le pasa la salida al modelo para que corrija, hasta N rondas (3 por defecto), y vuelve a probar. Para si pasan, si el modelo no cambia nada, si deniegas la ejecución o con Ctrl+C. Cada ronda es un turno: `/deshacer` las revierte de una en una.
+
 ### Alcance, evidencias y hallazgos (F8 y F8.1)
 - **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.
 
@@ -209,6 +227,9 @@ Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo q
 | `/evidencias` | Registro de evidencias de esta carga del alcance y verificación de su cadena. |
 | `/hallazgos` | Hallazgos registrados en el alcance cargado, con aviso si su cadena tiene errores. |
 | `/informe [ruta]` | Informe en Markdown del alcance cargado. Nunca sobrescribe. |
+| `/diff [todo]` | Cambios de panzuda del último turno o de toda la sesión. |
+| `/deshacer` | Revierte los archivos del último turno con cambios. |
+| `/pruebas` | Comando de pruebas y bucle. `/pruebas correr\|aceptar\|comando <cmd>\|auto [N\|off]`. |
 | `/compactar [N]` | Resume los turnos antiguos con el modelo activo y conserva los últimos N (2 por defecto). Avisa al 80 % del contexto. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
 

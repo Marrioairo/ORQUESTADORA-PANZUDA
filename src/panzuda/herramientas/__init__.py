@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from panzuda.herramientas.rutas import Confinamiento
+
+if TYPE_CHECKING:
+    from panzuda.cambios import RegistroCambios
 
 Categoria = Literal["lectura", "escritura", "ejecucion"]
 
@@ -25,6 +28,8 @@ class Contexto:
     # Eventos de interfaz del turno en curso (F5 §2.4): lo rellena Conversacion._ejecutar. Lo usa
     # delegar para mostrar el progreso del sub-agente. Tipo laxo para no importar conversacion.
     avisar: Callable[[object], None] | None = None
+    # Registro de cambios de editar y escribir_archivo (F10 §2.1); vive en Estado y se comparte por referencia.
+    cambios: RegistroCambios | None = None
 
 
 @dataclass

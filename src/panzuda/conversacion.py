@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, NamedTuple
 
 from panzuda import protocolo_json
 from panzuda.contexto import bloque_resumen
@@ -77,6 +78,8 @@ class OpcionesAgente:
     instrucciones: tuple[str, str] | None = None
     # Prompt del rol de un sub-agente (F5 §2.4); va antes de las instrucciones del proyecto.
     prompt_rol: str | None = None
+    # Comando de pruebas activo (aceptado o de la sesión, F10 §2.4); None si no hay.
+    pruebas: str | None = None
 
 
 @dataclass
@@ -102,6 +105,36 @@ def truncar(texto: str, limite: int = MAX_RESULTADO) -> str:
     if len(texto) <= limite:
         return texto
     return texto[:limite] + f"\n[… truncado {len(texto) - limite} caracteres]"
+
+
+def truncar_extremos(texto: str, limite: int = MAX_RESULTADO) -> str:
+    """Conserva el principio y el final, donde está el resumen de las pruebas (F10 §2.6, m12)."""
+    if len(texto) <= limite:
+        return texto
+    cabeza = limite // 3
+    cola = limite - cabeza
+    return texto[:cabeza] + f"\n[… omitidos {len(texto) - limite} caracteres …]\n" + texto[-cola:]
+
+
+class _Ejecutada(NamedTuple):
+    """Resultado interno de _ejecutar (F10 m-c): ``salida`` es el texto en bruto de la herramienta."""
+
+    contenido: str
+    invalida: bool
+    ejecutada: bool
+    salida: str
+
+
+_CODIGO = re.compile(r"^Código de salida: (-?\d+)\.")
+
+
+@dataclass
+class ResultadoEjecucion:
+    """Una herramienta ejecutada fuera del bucle del modelo, con su política (F10 §2.6)."""
+
+    ejecutada: bool  # False si fue inválida o se denegó
+    codigo: int | None  # código de salida de ejecutar_comando; None si no lo hay (error, tiempo agotado)
+    contenido: str  # redactado y recortado, como lo vería el modelo
 
 
 def sistema(raiz: str, opciones: OpcionesAgente | None, resumen: str | None = None) -> str | None:
@@ -143,6 +176,12 @@ def sistema(raiz: str, opciones: OpcionesAgente | None, resumen: str | None = No
         )
     if nombres - {"leer_archivo", "listar", "buscar", "delegar"}:
         texto += "\nEl usuario puede denegar cualquier escritura o comando; si lo hace, respeta su motivo."
+    pruebas = getattr(opciones, "pruebas", None)
+    if pruebas and "ejecutar_comando" in nombres:
+        texto += (
+            f"\nComando de pruebas aceptado por el usuario: {pruebas}. "
+            "Ejecútalo con ejecutar_comando para comprobar tus cambios."
+        )
     if prompt_rol:
         texto += f"\n\nTu rol: {prompt_rol}"
     if opciones.instrucciones:
@@ -178,6 +217,8 @@ class Conversacion:
         self.uso_pendiente: Uso | None = None
         # Motivo de la próxima cancelación si no la pidió el usuario (p. ej. --timeout en -p).
         self.motivo_cancelacion: str | None = None
+        # Contador de llamadas ejecutadas fuera del bucle (ejecutar_herramienta, F10 §2.6).
+        self._llamadas_externas = 0
 
     async def turno(
         self,
@@ -304,7 +345,7 @@ class Conversacion:
             else:
                 invalidas_paso = False
                 for llamada in llamadas:
-                    contenido, invalida = await self._ejecutar(llamada, opciones, avisar)
+                    contenido, invalida, _ejecutada, _salida = await self._ejecutar(llamada, opciones, avisar)
                     invalidas_paso = invalidas_paso or invalida
                     self._anotar(llamada, contenido, opciones.modo, resultados_json)
             paso_invalido = bool(errores_formato) or invalidas_paso
@@ -396,7 +437,7 @@ class Conversacion:
         el turno, se cancelan y se ESPERAN las demás; los resultados ya obtenidos pasan al historial en
         el orden de las llamadas y las que quedan pendientes las cierra _reparar.
         """
-        ranuras: list[tuple[str, bool] | None] = [None] * len(llamadas)
+        ranuras: list[_Ejecutada | None] = [None] * len(llamadas)
 
         async def una(i: int) -> None:
             ranuras[i] = await self._ejecutar(llamadas[i], opciones, avisar)
@@ -423,23 +464,51 @@ class Conversacion:
             raise causa
         return any(r is not None and r[1] for r in ranuras)
 
+    async def ejecutar_herramienta(
+        self,
+        nombre: str,
+        args: dict[str, Any],
+        opciones: OpcionesAgente,
+        avisar: Callable[[EventoTurno], None],
+        recortar: Callable[[str], str] = truncar,
+    ) -> ResultadoEjecucion:
+        """Ejecuta una herramienta con la misma validación, política y confirmación que el bucle (F10 §2.6)."""
+        self._llamadas_externas += 1
+        llamada = LlamadaHerramienta(f"pruebas-{self._llamadas_externas}", nombre, json.dumps(args, ensure_ascii=False))
+        r = await self._ejecutar(llamada, opciones, avisar, recortar)
+        m = _CODIGO.match(r.salida) if r.ejecutada else None
+        return ResultadoEjecucion(r.ejecutada, int(m.group(1)) if m else None, r.contenido)
+
     async def _ejecutar(
-        self, llamada: LlamadaHerramienta, opciones: OpcionesAgente, avisar: Callable[[EventoTurno], None]
-    ) -> tuple[str, bool]:
-        """Valida, pide permiso y ejecuta. Devuelve (contenido para el modelo, llamada_invalida)."""
+        self,
+        llamada: LlamadaHerramienta,
+        opciones: OpcionesAgente,
+        avisar: Callable[[EventoTurno], None],
+        recortar: Callable[[str], str] = truncar,
+    ) -> _Ejecutada:
+        """Valida, pide permiso y ejecuta. ``recortar`` acorta el contenido redactado (F10 §2.6)."""
         herramienta = opciones.registro.obtener(llamada.nombre)
         if herramienta is None:
             nombres = ", ".join(h.nombre for h in opciones.registro.todas())
-            return self._fallo(
-                llamada, f"Error: herramienta desconocida '{llamada.nombre}'. Disponibles: {nombres}.", avisar
-            ), True
+            return _Ejecutada(
+                self._fallo(
+                    llamada, f"Error: herramienta desconocida '{llamada.nombre}'. Disponibles: {nombres}.", avisar
+                ),
+                True,
+                False,
+                "",
+            )
         try:
             args = json.loads(llamada.argumentos_json or "{}")
         except json.JSONDecodeError as e:
-            return self._fallo(llamada, f"Error: los argumentos no son JSON válido ({e.msg}).", avisar), True
+            return _Ejecutada(
+                self._fallo(llamada, f"Error: los argumentos no son JSON válido ({e.msg}).", avisar), True, False, ""
+            )
         errores = validar(herramienta.parametros, args)
         if errores:
-            return self._fallo(llamada, "Error: argumentos inválidos: " + "; ".join(errores), avisar), True
+            return _Ejecutada(
+                self._fallo(llamada, "Error: argumentos inválidos: " + "; ".join(errores), avisar), True, False, ""
+            )
 
         politica = opciones.politica
         es_red = herramienta.objetivos_red is not None
@@ -457,16 +526,21 @@ class Conversacion:
         motivo_red = politica.revisar_red(herramienta, args)
         if motivo_red:
             registrar("denegada_alcance" if es_red else "denegada_programa_red", motivo_red)
-            return self._fallo(llamada, f"Denegado: {motivo_red}.", avisar), False
+            return _Ejecutada(self._fallo(llamada, f"Denegado: {motivo_red}.", avisar), False, False, "")
 
         decision, motivo = politica.evaluar(herramienta, args)
         if decision is Decision.PREGUNTAR:
             if opciones.confirmar is None:
                 if es_red:
                     registrar("denegada_politica", f"requiere confirmación ({motivo}) y no hay a quién preguntar")
-                return self._fallo(
-                    llamada, f"Denegado: requiere confirmación ({motivo}) y no hay a quién preguntar.", avisar
-                ), False
+                return _Ejecutada(
+                    self._fallo(
+                        llamada, f"Denegado: requiere confirmación ({motivo}) y no hay a quién preguntar.", avisar
+                    ),
+                    False,
+                    False,
+                    "",
+                )
             try:
                 permitido, motivo_usuario = await opciones.confirmar(herramienta.nombre, args, motivo)
             except asyncio.CancelledError:
@@ -477,11 +551,11 @@ class Conversacion:
                 if es_red:
                     registrar("denegada_confirmacion", motivo_usuario or "denegada en la confirmación")
                 extra = f" Motivo: {motivo_usuario}" if motivo_usuario else ""
-                return self._fallo(llamada, f"Denegado por el usuario.{extra}", avisar), False
+                return _Ejecutada(self._fallo(llamada, f"Denegado por el usuario.{extra}", avisar), False, False, "")
         elif decision is Decision.DENEGAR:
             if es_red:
                 registrar("denegada_politica", motivo)
-            return self._fallo(llamada, f"Denegado: {motivo}.", avisar), False
+            return _Ejecutada(self._fallo(llamada, f"Denegado: {motivo}.", avisar), False, False, "")
 
         evidencias, n_autorizada, con_resultado = None, 0, False
         if es_red:
@@ -489,15 +563,20 @@ class Conversacion:
             motivo_red = politica.revisar_red(herramienta, args)
             if motivo_red:
                 registrar("denegada_alcance", motivo_red)
-                return self._fallo(llamada, f"Denegado: {motivo_red}.", avisar), False
+                return _Ejecutada(self._fallo(llamada, f"Denegado: {motivo_red}.", avisar), False, False, "")
             evidencias = politica.evidencias
             if evidencias is None:  # defensa: activar_alcance fija las dos cosas a la vez
-                return self._fallo(llamada, "Denegado: no hay registro de evidencias para el alcance.", avisar), False
+                return _Ejecutada(
+                    self._fallo(llamada, "Denegado: no hay registro de evidencias para el alcance.", avisar),
+                    False,
+                    False,
+                    "",
+                )
             try:
                 n_autorizada = evidencias.autorizada(herramienta.nombre, args, politica.objetivos_de(herramienta, args))
             except OSError as e:
                 mensaje = f"Denegado: no se pudo registrar la evidencia ({e.strerror or e})."
-                return self._fallo(llamada, mensaje, avisar), False
+                return _Ejecutada(self._fallo(llamada, mensaje, avisar), False, False, "")
 
         avisar(EjecucionHerramienta(herramienta.nombre, args))
         inicio = time.monotonic()
@@ -528,7 +607,7 @@ class Conversacion:
                     con_resultado = True
                 except OSError as e:
                     avisar(AvisoEvidencia(f"no se pudo registrar el resultado: {e.strerror or e}"))
-        contenido = truncar(opciones.redactar(salida))
+        contenido = recortar(opciones.redactar(salida))
         if evidencias is not None:
             # F8.1 §2.1: delante, para que el truncado no lo corte.
             marca = (
@@ -538,7 +617,7 @@ class Conversacion:
             )
             contenido = f"{marca}\n{contenido}"
         avisar(ResultadoHerramienta(herramienta.nombre, ok, _resumen(contenido)))
-        return contenido, False
+        return _Ejecutada(contenido, False, True, salida)
 
     @staticmethod
     def _fallo(llamada: LlamadaHerramienta, mensaje: str, avisar: Callable[[EventoTurno], None]) -> str:
