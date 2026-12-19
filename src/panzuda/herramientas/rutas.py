@@ -49,7 +49,11 @@ def coincide_ruta(patron: str, ruta_relativa: str, windows: bool = ES_WINDOWS) -
 
 
 def es_sensible(ruta_relativa: str, windows: bool = ES_WINDOWS) -> bool:
-    return any(coincide_ruta(p, ruta_relativa, windows) for p in SENSIBLES)
+    """Sin distinguir mayúsculas en todas las plataformas: ID_RSA o server.PEM también son secretos.
+
+    ``windows`` se conserva por compatibilidad; la comparación es siempre la más restrictiva.
+    """
+    return any(coincide_ruta(p, ruta_relativa, windows=True) for p in SENSIBLES)
 
 
 class Confinamiento:

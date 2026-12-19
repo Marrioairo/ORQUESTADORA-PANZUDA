@@ -97,6 +97,19 @@ def sistema(raiz: str, opciones: OpcionesAgente | None) -> str | None:
         "lee el motivo y decide qué hacer. Cuando tengas la respuesta, contesta sin pedir más "
         "herramientas. Responde en el idioma del usuario."
     )
+    nombres = {h.nombre for h in opciones.registro.todas()}
+    if nombres & {"editar", "escribir_archivo"}:
+        texto += (
+            "\nPara cambiar archivos usa editar (cambios parciales: copia el fragmento exacto) o "
+            "escribir_archivo (archivos nuevos o reescritos por completo). Lee el archivo antes de editarlo."
+        )
+    if "ejecutar_comando" in nombres:
+        texto += (
+            "\nPara compilar, probar o inspeccionar usa ejecutar_comando; no tiene entrada estándar, así que "
+            "evita los comandos interactivos. Tras cambiar código, ejecuta las pruebas para comprobarlo."
+        )
+    if nombres - {"leer_archivo", "listar", "buscar"}:
+        texto += "\nEl usuario puede denegar cualquier escritura o comando; si lo hace, respeta su motivo."
     if opciones.modo == "json":
         texto += "\n\n" + protocolo_json.instrucciones(opciones.registro.esquemas())
     return texto

@@ -3,6 +3,7 @@
 - **Fecha:** 2026-12-16
 - **Estado:** aprobada por el usuario el 2026-12-16 (revisada por Goldfish en 3 rondas, sin Blocker ni Major abiertos). La desviación del criterio F1 (puente en lugar de modelo local) y el nombre de comando `panzuda` también quedan aprobados.
 - **Misión:** [`2026-12-16-mision-harness-consola.json`](2026-12-16-mision-harness-consola.json) (requisitos RF-01…RF-13, RNF-01…RNF-05, decisiones D1–D8)
+- **Implementación:** F1 y F2 completadas. F3 implementada en la rama `claude/f3-escritura-ejecucion`; ver §6.2.1.
 - **Fases que cubre:** arquitectura general (F1–F6) y diseño detallado de F1–F3. F4–F6 se detallarán en specs propias antes de implementarse.
 
 ## 1. Alcance
@@ -271,6 +272,58 @@ denegar  = ["ejecutar_comando(*rm -rf*)", "ejecutar_comando(*Remove-Item*-Recurs
   - La categoría `escritura` sobre `**/.env*`.
   - La categoría `escritura` sobre `.git/**`, porque `core.fsmonitor` y los hooks ejecutan código.
 - **Advertencia.** Las listas de denegados son una ayuda, no una barrera de seguridad. La garantía real es el modo `preguntar`.
+
+### 6.2.1 Concreciones de la implementación de F3 (2026-12-16)
+Estas precisiones no amplían ningún permiso; donde la spec dejaba margen, eligen la opción más restrictiva.
+- **Orden efectivo:**
+  1. Confinamiento: una escritura fuera del directorio se deniega en la política, sin preguntar.
+  2. `denegar`: reglas del usuario, reglas del proyecto y lista por defecto.
+  3. `solo_lectura`, que es absoluto: deniega la escritura y la ejecución aunque haya una regla `permitir`.
+  4. Archivos sensibles: su lectura y su escritura siempre preguntan, en todos los modos (también en `automatico`). Ni `permitir` ni `t` los autorizan.
+  5. `-EncodedCommand`, que siempre pregunta.
+  6. `permitir`.
+  7. Permisos de sesión (`t`).
+  8. Tabla de modos.
+- **Comparación de `denegar` con comandos:** sin distinguir mayúsculas y con los espacios normalizados, porque PowerShell no distingue mayúsculas. `permitir` sí las distingue, con `fnmatchcase` exacto.
+- **`permitir` con rutas:** todas las rutas de la llamada deben coincidir. A `denegar` le basta con que coincida una.
+- **`denegar` con rutas:** sin distinguir mayúsculas **también en Linux**. Así `.GIT/hooks` se deniega en sistemas de archivos que no distinguen mayúsculas, como WSL sobre `/mnt/c`, exFAT o ext4 con casefold. `permitir` sigue la regla de la plataforma.
+- **Sujetos válidos:**
+  - Una regla cuyo sujeto no es una herramienta conocida ni una categoría es un error de configuración en `config.toml`.
+  - En `.panzuda/permisos.toml` solo se descarta esa regla, con un aviso, y las demás restricciones se siguen aplicando.
+- **Archivos sensibles (§6.1):** se reconocen sin distinguir mayúsculas en todas las plataformas. `ID_RSA`, `server.PEM` y `.ENV` son sensibles también en Linux.
+- **Lista blanca:** se aplica con `fullmatch`, así que un `\n` final también obliga a preguntar.
+- **`-e`:** como es prefijo de `-EncodedCommand`, cualquier comando con `-e` (`pip install -e .`, `grep -e`, `sed -e`) siempre pregunta y no admite `t`. Es la opción restrictiva elegida a propósito.
+- **Escritura denegada por defecto:** `**/.env*`, `**/.git/**` (incluye repositorios anidados) y `**/.panzuda/**`, para que el agente no pueda quitar las restricciones del proyecto.
+- **Comandos denegados por defecto:** expresiones regulares en `permisos.COMANDOS_DENEGADOS`.
+  - `rm` recursivo sobre `/`, `/*`, `~`, `$HOME`, `/home…` o `/root`.
+  - `--no-preserve-root`.
+  - `Remove-Item`, `rd`, `del` y similares recursivos sobre `C:\`, `$env:USERPROFILE` o `~`.
+  - `mkfs`, `Format-Volume`, `format X:`, `diskpart`, `Clear-Disk`, y `dd of=/dev/…`.
+  - `git push` con `--force*`, `-f` o `+refspec`, incluido `--force-with-lease`.
+- **`-EncodedCommand`:** también `-EncodedArguments` y `-ea`, en cualquier plataforma, porque `pwsh` existe en Linux.
+- **`.panzuda/permisos.toml`:**
+  - Solo se lee `denegar`. Si aparece `permitir`, se ignora con un aviso.
+  - Un archivo inválido se ignora con un aviso visible al arrancar.
+- **`entorno_excluir` (config de usuario):** se **suma** a la lista por defecto, nunca la sustituye.
+- **Lista por defecto ampliada** tras la revisión Goldfish, porque la de §5 dejaba pasar `PGPASSWORD`, `MYKEY` o `DATABASE_URL`: `*_KEY`, `*_KEY_*`, `*KEY`, `*APIKEY*`, `*API_KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*PASSWD*`, `*_PAT`, `*CREDENTIAL*`, `DATABASE_URL`, `*_DSN`, `*_URI`, `REDIS_URL`, `*JWT*`, `*_PASS`, `PGPASS*`, `*COOKIE*`, `*_AUTH`, `*__AUTH` y `*AUTH_CONFIG*`.
+  - No se incluye `*AUTH*`, porque quitaría `SSH_AUTH_SOCK` y rompería git por ssh.
+- **Caracteres de control:** todo texto ajeno que se pinta en la consola se muestra con los caracteres de control en forma visible (`\x1b`, `\u202e`…). Esto incluye la confirmación (argumentos, motivo, diff, comando), el stream, los resultados y los errores. Los caracteres afectados son C0 salvo `\n` y `\t`, DEL, C1, los de control bidireccional (incluidos LRM, RLM y ALM) y los de anchura cero (U+200B–U+200D, U+2060, U+FEFF). Así, una secuencia ANSI no puede ocultar parte de un comando que se va a confirmar. Además, la consola no interpreta los códigos de emoji: `:x:` se muestra tal cual, porque `emoji=False`.
+- **En `solo_lectura`** el modelo ni siquiera recibe los esquemas de `editar`, `escribir_archivo` y `ejecutar_comando`.
+- **`ejecutar_comando`:**
+  - Devuelve el código de salida, los primeros 4 000 bytes y los últimos 14 000, donde pytest resume.
+  - Tras salir el shell, espera 2 s a que se cierre la salida y después mata el grupo, para cubrir procesos en segundo plano.
+  - En Linux siempre se mata el grupo al terminar.
+  - **Límite en Windows:** si el shell termina normalmente, los procesos que dejó en segundo plano no se matan, porque `taskkill /T` necesita el PID vivo. Con timeout o cancelación sí se mata el árbol. Queda pendiente usar un Job Object con `KILL_ON_JOB_CLOSE`.
+  - En PowerShell se propaga `$LASTEXITCODE` cuando el último comando falla, porque `-Command` solo devuelve 0 o 1.
+- **Archivos nuevos:** se crean con `0666 & ~umask`, no con los 0600 del temporal. Un U+FEFF inicial en `contenido`, `antiguo` o `nuevo` se interpreta como BOM y no se duplica.
+- **Escritura atómica:** archivo temporal en el mismo directorio y `os.replace`. Se conservan los permisos, el BOM UTF-8 y los saltos `\r\n`.
+- **`/proveedor arrancar <perfil>`:**
+  - Ejecuta `arranque` sin shell (`Popen` con lista), con `stdin` cerrado.
+  - La salida va a `arranque-<perfil>.log` en el directorio de datos.
+  - Al salir de panzuda se detiene el árbol de procesos.
+  - Solo se ejecuta por este comando explícito del usuario.
+- **`--permisos automatico`** en la línea de órdenes cuenta como la confirmación explícita, y muestra el mismo aviso que `/permisos automatico`. El aviso también aparece si el modo `automatico` viene de `config.toml`.
+- **`/proveedor arrancar`:** al salir se envía SIGTERM al grupo de procesos y, después, siempre SIGKILL al grupo, también a los hijos que ignoren SIGTERM.
 
 ### 6.3 Confirmación
 - La pregunta muestra la herramienta, los argumentos, y el diff o el comando.

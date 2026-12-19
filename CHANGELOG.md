@@ -2,6 +2,33 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.3.0] - 2026-12-16 · F3: edición y ejecución con permisos
+
+### Añadido
+- **Herramientas:**
+  - `editar`: sustituye un fragmento que aparece exactamente una vez y devuelve el diff. Conserva `\r\n`, el BOM y los permisos.
+  - `escribir_archivo`: crea o reescribe un archivo, con diff si ya existía.
+  - `ejecutar_comando`: bash o PowerShell en el directorio de trabajo.
+    - Sin `stdin`.
+    - El entorno no incluye las variables de clave ni las de URL de los perfiles, ni `*_KEY`, `*_TOKEN`, `*SECRET*`…
+    - Tiempo máximo de 120 s por defecto, hasta 600.
+    - Al agotar el tiempo o al pulsar Ctrl+C se mata el árbol de procesos.
+- **Reglas `permitir`/`denegar`:** en `config.toml` y en `.panzuda/permisos.toml`, donde el proyecto solo puede restringir.
+  - Lista blanca de caracteres para autopermitir comandos.
+  - `-EncodedCommand` siempre pregunta.
+  - Denegados por defecto: borrados recursivos de la raíz o del perfil, formatear discos, `git push --force`, y escribir en `.env*`, `.git/` y `.panzuda/`.
+- **Confirmación con vista previa:** diff coloreado, contenido o comando. Opciones:
+  - `s`: sí.
+  - `n [motivo]`: no, con un motivo opcional para el modelo.
+  - `t`: permitir este comando o esta ruta exactos durante la sesión.
+- **Comandos y opciones:** `/permisos [modo]` (pasar a `automatico` pide confirmación y avisa de lo que no se detecta) y `--permisos`.
+- **`/proveedor arrancar <perfil>`:** arranca el servidor local del perfil (por ejemplo, llama-server de Bonsai) sin shell y lo detiene al salir.
+- **Fixture `ejemplos/fallo_prueba/`** para el criterio de aceptación de F3.
+
+### Cambiado
+- En `solo_lectura` el modelo solo recibe las herramientas de lectura.
+- El prompt de sistema explica cómo editar y ejecutar cuando esas herramientas están disponibles.
+
 ## [0.2.0] - 2026-12-16 · F2: bucle de agente y herramientas de solo lectura
 
 ### Añadido

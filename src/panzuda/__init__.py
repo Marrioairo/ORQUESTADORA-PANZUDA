@@ -1,3 +1,3 @@
 """ORQUESTADORA-PANZUDA: harness de agentes para la consola con modelos propios."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"

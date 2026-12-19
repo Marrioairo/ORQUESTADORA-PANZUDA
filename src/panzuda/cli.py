@@ -10,7 +10,7 @@ from pathlib import Path
 from rich.console import Console
 
 from panzuda import __version__
-from panzuda.config import ErrorConfig, cargar
+from panzuda.config import MODOS_PERMISOS, ErrorConfig, cargar
 
 EXIT_OK = 0
 EXIT_CONFIG = 2
@@ -20,6 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="panzuda", description="Harness de agentes para la consola.")
     parser.add_argument("--model", help="modelo inicial con la forma perfil:modelo")
     parser.add_argument("--config", type=Path, help="ruta de config.toml (por defecto, la del usuario)")
+    parser.add_argument(
+        "--permisos", choices=MODOS_PERMISOS, help="modo de permisos inicial (por defecto, el de config.toml)"
+    )
     parser.add_argument("--version", action="version", version=f"panzuda {__version__}")
     args = parser.parse_args(argv)
 
@@ -30,9 +33,12 @@ def main(argv: list[str] | None = None) -> int:
         error.print(f"[bold red]Error de configuración:[/] {e}", markup=True, highlight=False)
         return EXIT_CONFIG
 
+    if args.permisos:
+        config.permisos = args.permisos  # el aviso de automatico lo añade Estado
+
     from panzuda.repl import Estado, bucle
 
-    estado = Estado(config, Console())
+    estado = Estado(config, Console(emoji=False))  # ":x:" del modelo no debe pintarse como un emoji
     inicial = args.model or config.modelo_por_defecto
     if inicial:
         try:
