@@ -3,10 +3,11 @@
     "id": "MISION-HARNESS-CONSOLA-001",
     "titulo": "Harness de agentes independiente para consola, con modelos propios",
     "fecha": "2026-12-16",
-    "estado": "F0 - pendientes D2-D6 (D1 resuelta)",
+    "estado": "F0 completada: spec docs/designs/2026-12-16-harness-consola.md aprobada por el usuario (2026-12-16). Siguiente: F1.",
     "protocolo": "Protocolo de Factoría Spec-First y Modelo Elephant-Goldfish (EGM)",
     "repositorio": "https://github.com/Marrioairo/ORQUESTADORA-PANZUDA",
-    "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión."
+    "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión.",
+    "comando": "panzuda"
   },
   "diagnostico_del_error": {
     "lo_que_se_pidio": "Un harness de agentes para trabajar en la consola con modelos propios: un bucle de agente con herramientas y orquestación de sub-agentes, como los harness de DeepSeek u otros orquestadores de agentes.",
@@ -64,7 +65,7 @@
     {
       "id": "RF-03",
       "titulo": "Proveedores de modelos",
-      "detalle": "Interfaz única de proveedor. Mínimo: Ollama local y cualquier API compatible con OpenAI (DeepSeek, Groq, OpenAI, LM Studio, vLLM). Opcionales: Anthropic y Gemini. Cambio de modelo en caliente."
+      "detalle": "Interfaz única de proveedor y sin límite de proveedores: perfiles definidos en un archivo de usuario fuera del repo (nombre, tipo, base_url, variable de entorno de la clave, modelos, soporte de tool calling y ventana de contexto). Tipos mínimos: OpenAI-compatible (DeepSeek, OpenRouter, Gemini, OpenAI, Groq, abliteration.ai, LM Studio, vLLM, llama-server), Ollama nativo y puente remoto (Kaggle/Colab con URL de túnel variable). Opcionales: Anthropic y Gemini nativos. Cambio de modelo en caliente."
     },
     {
       "id": "RF-04",
@@ -110,6 +111,11 @@
       "id": "RF-12",
       "titulo": "Registro y coste",
       "detalle": "Log por sesión de tokens de entrada y salida por modelo; coste estimado para APIs de pago."
+    },
+    {
+      "id": "RF-13",
+      "titulo": "Preparado para modelos de 1 bit (Bonsai)",
+      "detalle": "Perfil de tipo llama-server: el harness habla con un servidor llama.cpp compatible con OpenAI en 127.0.0.1 (p. ej. Bonsai-8B-Q1_0.gguf, ~1,15 GB, que hoy requiere el fork de llama.cpp de PrismML). Opcionalmente, el perfil puede declarar el comando para arrancar el servidor; el harness lo lanza solo con permiso y lo enlaza a 127.0.0.1. No se descarga en F0-F1: queda listo para cuando el usuario lo decida."
     }
   ],
   "requisitos_no_funcionales": [
@@ -250,17 +256,20 @@
         "DeepSeek API",
         "Otros: Groq, OpenAI, Anthropic, Gemini, LM Studio"
       ],
-      "recomendacion": "DeepSeek API para el desarrollo (tool calling fiable) y un modelo local de 7-8B con tool calling para trabajo sin red."
+      "recomendacion": "DeepSeek API para el desarrollo (tool calling fiable) y un modelo local de 7-8B con tool calling para trabajo sin red.",
+      "resuelta": "Sin límite de proveedores: el harness carga perfiles de proveedor desde un archivo de usuario fuera del repo. Orden de arranque: (1) DeepSeek API (deepseek-chat) como modelo de desarrollo por su tool calling fiable; (2) puente Kaggle/Colab (Ollama + cloudflared, qwen2.5-coder:7b) como opción sin consumo de tokens; (3) OpenRouter, Gemini, OpenAI y abliteration.ai como perfiles adicionales y para dar modelos distintos a los sub-agentes. No se descarga ningún modelo. Local: preparado para Bonsai de 1 bit vía llama-server (ver requisito RF-13). Decisión del usuario e inventario del 2026-12-16."
     },
     {
       "id": "D3",
       "pregunta": "Qué harness exactamente tomas como referencia",
-      "detalle": "Necesito saber cuál es 'el harness de DeepSeek' que tienes en mente (nombre o enlace) para replicar su forma de trabajo, no su código ni su marca."
+      "detalle": "Necesito saber cuál es 'el harness de DeepSeek' que tienes en mente (nombre o enlace) para replicar su forma de trabajo, no su código ni su marca.",
+      "resuelta": "Forma de trabajo de Claude Code (REPL, bucle agente-herramientas, permisos, sub-agentes, comandos de barra) usado con DeepSeek, más los perfiles multi-proveedor de DSH (DeepSeek Harness), que el usuario tiene instalado, y lo mejor de otros harness. Se replica la forma de trabajo, no el código ni la marca. Decisión del usuario, 2026-12-16."
     },
     {
       "id": "D4",
       "pregunta": "Construir el bucle desde cero o apoyarse en una librería de agentes",
-      "recomendacion": "Desde cero con dependencias mínimas: el bucle es pequeño y así controlas permisos y seguridad."
+      "recomendacion": "Desde cero con dependencias mínimas: el bucle es pequeño y así controlas permisos y seguridad.",
+      "resuelta": "Desde cero con dependencias mínimas; todas las llamadas a modelos pasan por la interfaz Provider; LiteLLM solo como adaptador opcional detrás de Provider. (confirmada por el usuario con 'avanza', 2026-12-16)."
     },
     {
       "id": "D5",
@@ -269,7 +278,8 @@
         "Python (como el resto del proyecto)",
         "Otro"
       ],
-      "recomendacion": "Python 3.11+."
+      "recomendacion": "Python 3.11+.",
+      "resuelta": "Python 3.11+. (confirmada por el usuario con 'avanza', 2026-12-16)."
     },
     {
       "id": "D6",
@@ -279,8 +289,113 @@
         "solo_lectura",
         "automatico"
       ],
-      "recomendacion": "preguntar."
+      "recomendacion": "preguntar.",
+      "resuelta": "preguntar (decisión del usuario, 2026-12-16)."
+    },
+    {
+      "id": "D7",
+      "pregunta": "Ollama en la LAN por HTTP con API key",
+      "detalle": "Continue apunta a un Ollama en la LAN por http:// con apiKey. La regla de seguridad del proyecto solo permite enviar claves por HTTPS o a loopback.",
+      "opciones": [
+        "Permitir la LAN solo sin clave",
+        "Exigir HTTPS (proxy inverso con TLS) para la LAN",
+        "Excepción explícita por perfil, con aviso en cada arranque"
+      ],
+      "recomendacion": "Permitir la LAN solo sin clave; si necesita clave, exigir HTTPS.",
+      "resuelta": "La LAN se permite solo sin clave; si un perfil de LAN necesita clave, se exige HTTPS. (confirmada por el usuario con 'avanza', 2026-12-16)."
+    },
+    {
+      "id": "D8",
+      "pregunta": "Cómo obtiene el harness la URL variable del túnel de Kaggle/Colab",
+      "opciones": [
+        "Pegarla con /proveedor url <perfil> <url> en el REPL",
+        "Leerla de una variable de entorno o archivo de usuario",
+        "El notebook la publica en un sitio que el harness consulta"
+      ],
+      "recomendacion": "Comando /proveedor url y variable de entorno como alternativa; sin servicios intermedios.",
+      "resuelta": "Comando /proveedor url <perfil> <url> en el REPL y variable de entorno como alternativa; sin servicios intermedios. (confirmada por el usuario con 'avanza', 2026-12-16)."
     }
   ],
-  "primer_paso": "Responder D2-D6. Con esas respuestas se escribe la spec de F0 en docs/designs/, la revisa un Goldfish y empieza F1."
+  "primer_paso": "Responder D2-D6. Con esas respuestas se escribe la spec de F0 en docs/designs/, la revisa un Goldfish y empieza F1.",
+  "inventario_modelos": {
+    "fecha": "2026-12-16",
+    "fuente": "Inventario de solo lectura hecho por Antigravity con docs/designs/2026-12-16-brief-inventario-modelos.json (fase F5 en vivo no ejecutada). Rutas de usuario abreviadas como %USERPROFILE%; sin valores de claves ni URLs completas de túnel.",
+    "equipo": "16 GB de RAM (~1 GB libre al medir), GPU integrada Intel Iris Xe (sin NVIDIA), 450 GB libres en C:, Python 3.11, 3.12, 3.13 y 3.14 instalados.",
+    "locales": [
+      "Ollama 0.40.22 instalado pero SIN modelos (ollama list vacío).",
+      "GGUF sin importar: cyber-edge-7b-q4_k_s (cyber-rabbit, qwen2 7.6B, Q4_K_S, 32k de contexto, 4,15 GB) en C:\\KRISHNA BASTET LLM\\models.",
+      "Según el usuario, cyber-rabbit también está publicado en el registro de Ollama: se podrá obtener con ollama pull cuando haya RAM suficiente.",
+      "Hugging Face: EleutherAI/gpt-neo-125M (no apto para agente).",
+      "Conclusión: hoy no hay inferencia local práctica de 7B por RAM libre y falta de GPU; un modelo de 1 bit como Bonsai sí cabe (ver futuro)."
+    ],
+    "nube_puente": {
+      "plataformas": "Colab (T4) y Kaggle (2xT4 o P100) con notebooks propios (colab_enclave_tdd, kaggle_enclave_tdd, puente_qwen_ollama).",
+      "servidor": "Ollama dentro del notebook, expuesto por cloudflared (*.trycloudflare.com) en /v1/chat/completions (compatible con OpenAI).",
+      "modelos": [
+        "cyber-rabbit",
+        "qwen2.5-coder:7b",
+        "deepseek-r1:7b",
+        "Randomblock1/nemotron-nano"
+      ],
+      "particularidad": "La URL del túnel cambia en cada sesión; hay clave propia por puente (KAGGLE_API_KEY en DSH, BASTET_API_KEY)."
+    },
+    "apis": [
+      {
+        "proveedor": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "clave": "DEEPSEEK_API_KEY",
+        "modelos": [
+          "deepseek-chat",
+          "deepseek-reasoner",
+          "deepseek-flash"
+        ]
+      },
+      {
+        "proveedor": "Google Gemini (endpoint OpenAI-compatible)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "clave": "GOOGLE_API_KEY",
+        "modelos": []
+      },
+      {
+        "proveedor": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "clave": "OPENROUTER_API_KEY",
+        "modelos": [
+          "anthropic/claude-* (fable, haiku, opus, sonnet, mythos)"
+        ]
+      },
+      {
+        "proveedor": "abliteration.ai",
+        "base_url": "https://api.abliteration.ai/v1",
+        "clave": "ABLITERATION_API_KEY",
+        "modelos": [
+          "abliterated-model*"
+        ]
+      },
+      {
+        "proveedor": "OpenAI (vía Codex)",
+        "base_url": "https://api.openai.com/v1",
+        "clave": "credencial de Codex",
+        "modelos": [
+          "gpt-5.4"
+        ]
+      },
+      {
+        "proveedor": "Anthropic (vía Claude Code)",
+        "base_url": "https://api.anthropic.com",
+        "clave": "sesión de Claude Code",
+        "modelos": []
+      },
+      {
+        "proveedor": "Ollama en la LAN (Continue)",
+        "base_url": "http://<IP LAN>:11434",
+        "clave": "apiKey en config de Continue",
+        "modelos": [
+          "codellama:instruct"
+        ]
+      }
+    ],
+    "harness_instalados": "DSH (DeepSeek Harness) 0.3.0-rc.2 con perfiles multi-proveedor (cordis.patch.yml), Claude Code 2.1.119, Antigravity 1.3.5, Codex, Continue, Cline, Copilot, CodeGPT.",
+    "no_verificado": "Soporte real de tool calling de cada modelo y disponibilidad en vivo de APIs, puentes y Ollama de la LAN."
+  }
 }
