@@ -1,6 +1,6 @@
 # ORQUESTADORA-PANZUDA
 
-Harness de agentes para la consola, que trabaja con tus propios modelos: Ollama local y APIs compatibles con OpenAI, como DeepSeek.
+Harness de agentes para la consola, que trabaja con tus propios modelos: Ollama local, APIs compatibles con OpenAI, como DeepSeek, y Claude (API de Anthropic).
 
 Escribes una tarea y el modelo la resuelve como agente:
 1. Pide herramientas (leer, buscar, editar, ejecutar comandos).
@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F4: sesiones, contexto y modo no interactivo.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Los sub-agentes llegan en F5.
+**Fase F4: sesiones, contexto y modo no interactivo.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Los sub-agentes llegan en F5.
 
 | Fase | Contenido |
 |---|---|
@@ -19,6 +19,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F2 | Bucle de agente y herramientas de solo lectura |
 | F3 | Edición y ejecución con permisos |
 | F4 | Sesiones, contexto del proyecto y modo no interactivo |
+| F4.5 | Claude (API de Anthropic) y respaldo automático entre proveedores |
 | F5 | Orquestador de sub-agentes (planificador, trabajador y revisor Goldfish) |
 | F6 | Integración con BUKI OS / Krishna Security |
 
@@ -52,6 +53,11 @@ $env:DEEPSEEK_API_KEY = "..."      # o setx DEEPSEEK_API_KEY "..." para que pers
 Reglas de seguridad:
 - Una clave solo se envía por HTTPS, o por HTTP a `127.0.0.1` o `localhost`.
 - Un Ollama de tu red local por `http://` se puede usar, pero sin clave.
+
+### Claude y respaldo
+- El perfil `tipo = "anthropic"` necesita créditos de **Claude Console**; la suscripción de claude.ai no sirve para la API. Para la credencial, usa `ant auth login` (y quita `clave_env`) o define `ANTHROPIC_API_KEY`.
+- `respaldo = ["claude:claude-opus-5-5", ...]` en el nivel superior: si el modelo activo se queda sin saldo, rechaza la clave, aplica un límite o se cae, panzuda repite el paso con el siguiente de la lista, te avisa y se queda con él.
+- La cadena es el modelo activo seguido de `respaldo`. Si quieres poder volver a tu modelo principal después de un salto, inclúyelo también en `respaldo`.
 
 ## Uso
 ```

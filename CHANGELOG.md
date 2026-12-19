@@ -2,6 +2,18 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.5.0] - 2026-12-16 · F4.5: Claude y respaldo entre proveedores
+
+### Añadido
+- **Proveedor `tipo = "anthropic"`** con el SDK oficial (`anthropic`):
+  - Streaming de texto y de razonamiento (resumido), herramientas con `eager_input_streaming`, caché automática.
+  - Pensamiento adaptativo y `esfuerzo`; los bloques de pensamiento firmados se guardan en la sesión y se reenvían sin cambios.
+  - En los modelos que lo admiten: respaldo del servidor ante rechazos (`fallbacks: "default"`) y descarte de bloques que ya no encajan (`drop_block`).
+  - Credencial por `clave_env` o, sin ella, la del SDK (`ANTHROPIC_API_KEY` o `ant auth login`). Siempre por HTTPS salvo a loopback.
+  - Campos del perfil: `esfuerzo`, `max_tokens`, `pensamiento`, `reintentos`.
+- **Respaldo automático** (`respaldo = ["perfil:modelo", ...]`): si el modelo activo falla por `sin_saldo`, clave, límite, caída, modelo inexistente o configuración, el mismo paso se repite con el siguiente de la lista (mismo modo de herramientas). Se avisa en la consola, el cambio se queda y se registra en la sesión. `respuesta_invalida` y Ctrl+C no saltan.
+- **Error `sin_saldo`:** 402 o 429 por cuota agotada (también en APIs compatibles con OpenAI, como DeepSeek). En `-p` sale con código 2.
+
 ## [0.4.0] - 2026-12-16 · F4: sesiones, contexto y modo no interactivo
 
 ### Añadido

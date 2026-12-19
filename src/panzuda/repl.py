@@ -47,9 +47,10 @@ from panzuda.conversacion import (
 )
 from panzuda.herramientas import Contexto, registro_completo
 from panzuda.herramientas.rutas import Confinamiento
-from panzuda.mensajes import ErrorProveedor, RazonamientoDelta, TextoDelta, Uso
+from panzuda.mensajes import CambioProveedor, ErrorProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
 from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
+from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
 from panzuda.seguridad import Redactor
 from panzuda.sesiones import DatosSesion, ErrorSesion, Sesion
 
@@ -234,6 +235,34 @@ class Estado:
             self._proveedores[nombre] = self._fabrica(perfil, self.config, self.redactor, self.urls.get(nombre))
         return self._proveedores[nombre]
 
+    def proveedor_turno(self) -> Provider:
+        """Proveedor del modelo activo; con ``respaldo`` en la config, envuelto en la cadena (F4.5 §3)."""
+        assert self.perfil and self.modelo
+        principal = self.proveedor(self.perfil)
+        if not self.config.respaldo:
+            return principal
+        modo = self.config.perfiles[self.perfil].herramientas
+        eslabones = [Eslabon(self.etiqueta, principal, self.modelo, modo)]
+        for texto in self.config.respaldo:
+            perfil, modelo = separar_modelo(texto, self.config.perfiles)
+            etiqueta = f"{perfil}:{modelo}"
+            if etiqueta != self.etiqueta and all(e.etiqueta != etiqueta for e in eslabones):
+                herramientas = self.config.perfiles[perfil].herramientas
+                eslabones.append(Eslabon(etiqueta, self.proveedor(perfil), modelo, herramientas))
+        cadena = ProveedorConRespaldo(eslabones)
+        cadena.al_cambiar = self._cambiar_por_respaldo
+        return cadena
+
+    def _cambiar_por_respaldo(self, etiqueta: str) -> None:
+        """El cambio se queda y se registra en la sesión (F4.5 §3.2).
+
+        Si queda uso sin guardar, se guarda antes con la etiqueta del modelo saliente. Solo entonces:
+        guardar aquí el ``user`` de un turno que luego falle y se repare rompería la sesión.
+        """
+        if self.conversacion.uso_pendiente:
+            self.persistir()
+        self.elegir_modelo(etiqueta)
+
     def contexto(self) -> Contexto:
         return Contexto(
             self.confinamiento,
@@ -311,6 +340,11 @@ class Pintor:
             self._cambiar(None)
             marca = "[green]  ✓[/]" if evento.ok else "[red]  ✗[/]"
             self._c.print(f"{marca} [dim]{_seguro(self._r, evento.resumen)}[/]", emoji=False)
+        elif isinstance(evento, CambioProveedor):
+            self._cambiar(None)
+            e = evento.error
+            aviso = f"Aviso: {evento.desde} falló ({e.tipo}: {e.mensaje}); sigo con {evento.hacia}."
+            self._c.print(f"[yellow]{_seguro(self._r, aviso)}[/]", emoji=False)
         elif not self._texto:
             return
         elif isinstance(evento, RazonamientoDelta):
@@ -736,7 +770,7 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
         return None
     pintor = Pintor(c, estado.redactor)
     try:
-        proveedor = estado.proveedor(estado.perfil)
+        proveedor = estado.proveedor_turno()
     except ErrorConfig as e:
         mostrar_error(c, estado.redactor, e)
         return None

@@ -6,7 +6,7 @@ Cada adaptador de proveedor traduce estos tipos al formato de su API.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 Rol = Literal["system", "user", "assistant", "tool"]
 
@@ -27,6 +27,8 @@ class Mensaje:
     id_llamada: str | None = None  # solo rol "tool"
     nombre_herramienta: str | None = None  # solo rol "tool"
     es_resultado: bool = False  # user que lleva resultados de herramientas (protocolo json)
+    # Datos opacos por proveedor (F4.5 §2.3), p. ej. {"anthropic": [bloques con firma]}. Los demás lo ignoran.
+    extra: dict[str, Any] | None = None
 
 
 # --- Eventos que emite Provider.chat ---------------------------------------
@@ -61,6 +63,7 @@ TiposError = Literal[
     "modelo_no_existe",
     "sin_herramientas",
     "configuracion",
+    "sin_saldo",  # créditos agotados o cuota de facturación (F4.5 §2.6)
 ]
 
 
@@ -70,7 +73,33 @@ class ErrorProveedor:
     mensaje: str
 
 
-Evento = TextoDelta | RazonamientoDelta | LlamadaHerramienta | Uso | Fin | ErrorProveedor
+@dataclass
+class BloquesProveedor:
+    """Contenido completo de la respuesta en el formato del proveedor, para reenviarlo tal cual (F4.5 §2.4)."""
+
+    proveedor: str
+    bloques: list[dict[str, Any]]
+
+
+@dataclass
+class CambioProveedor:
+    """El respaldo abandona ``desde`` por ``error`` y sigue con ``hacia`` (F4.5 §3.2)."""
+
+    desde: str
+    hacia: str
+    error: ErrorProveedor
+
+
+Evento = (
+    TextoDelta
+    | RazonamientoDelta
+    | LlamadaHerramienta
+    | Uso
+    | Fin
+    | ErrorProveedor
+    | BloquesProveedor
+    | CambioProveedor
+)
 
 
 def fusionar_usuarios(mensajes: list[Mensaje]) -> list[Mensaje]:

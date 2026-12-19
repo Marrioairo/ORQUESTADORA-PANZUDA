@@ -17,7 +17,9 @@ EXIT_CONFIG = 2
 EXIT_CANCELADO = 130
 
 # Errores que se arreglan cambiando la configuración o el proveedor, no reintentando la tarea (código 2).
-ERRORES_CONFIG = frozenset({"configuracion", "autenticacion", "sin_conexion", "modelo_no_existe", "sin_herramientas"})
+ERRORES_CONFIG = frozenset(
+    {"configuracion", "autenticacion", "sin_conexion", "modelo_no_existe", "sin_herramientas", "sin_saldo"}
+)
 
 MOTIVO_DENEGADO = (
     "denegado: en el modo no interactivo (-p) no se pregunta. Para permitirlo, el usuario debe añadir una regla "
@@ -52,7 +54,7 @@ async def ejecutar(estado: Estado, tarea: str, salida: TextIO, timeout: float | 
         mostrar_error(c, estado.redactor, "No hay modelo activo: usa --model perfil:modelo o 'modelo' en config.toml.")
         return EXIT_CONFIG
     try:
-        proveedor = estado.proveedor(estado.perfil)
+        proveedor = estado.proveedor_turno()
     except ErrorConfig as e:
         mostrar_error(c, estado.redactor, e)
         return EXIT_CONFIG

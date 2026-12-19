@@ -12,14 +12,17 @@ import os
 import stat
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from panzuda.seguridad import es_loopback, host_de, is_secure_endpoint
 
-TIPOS = ("openai", "ollama")
+TIPOS = ("openai", "ollama", "anthropic")
+URL_ANTHROPIC = "https://api.anthropic.com"
+NIVELES_ESFUERZO = ("low", "medium", "high", "xhigh", "max")
+MODOS_PENSAMIENTO = ("adaptativo", "omitir")
 MODOS_HERRAMIENTAS = ("nativo", "json", "ninguno")
 MODOS_RAZONAMIENTO = ("nunca", "dentro_del_turno", "siempre")
 MODOS_PERMISOS = ("solo_lectura", "preguntar", "automatico")
@@ -75,6 +78,11 @@ class Perfil:
     # Precios en dólares por millón de tokens (opcionales): coste estimado en /contexto (F4 §5).
     precio_entrada: float | None = None
     precio_salida: float | None = None
+    # Solo tipo "anthropic" (F4.5 §2.1).
+    esfuerzo: str | None = None
+    max_tokens: int = 64000
+    pensamiento: str = "adaptativo"
+    reintentos: int = 2
 
     def resolver_url(self, sobrescrita: str | None = None, entorno: Mapping[str, str] | None = None) -> str:
         """URL efectiva: /proveedor url > variable base_url_env > base_url (D8)."""
@@ -84,6 +92,8 @@ class Perfil:
             url = entorno.get(self.base_url_env, "").strip() or None
         if not url:
             url = self.base_url
+        if not url and self.tipo == "anthropic":
+            url = URL_ANTHROPIC
         if not url:
             pista = f" o define la variable {self.base_url_env}" if self.base_url_env else ""
             raise ErrorConfig(f"El perfil '{self.nombre}' no tiene URL: usa /proveedor url {self.nombre} <url>{pista}.")
@@ -103,6 +113,8 @@ class Config:
     denegar: list[str] = field(default_factory=list)
     entorno_excluir: list[str] = field(default_factory=list)  # se suma a la lista por defecto
     instrucciones_proyecto: list[str] = field(default_factory=lambda: ["AGENTS.md", "KRISHNA.md", "CLAUDE.md"])
+    # Cadena de respaldo "perfil:modelo" si el modelo activo se queda sin saldo o falla (F4.5 §3).
+    respaldo: list[str] = field(default_factory=list)
 
     def variables_protegidas(self) -> frozenset[str]:
         """clave_env y base_url_env de todos los perfiles: nunca llegan a ejecutar_comando (spec §5)."""
@@ -184,7 +196,9 @@ def _perfil_desde(nombre: str, datos: object) -> Perfil:
         perfil.reenviar_razonamiento in MODOS_RAZONAMIENTO,
         f"reenviar_razonamiento debe ser uno de {MODOS_RAZONAMIENTO}.",
     )
-    debe(bool(perfil.base_url or perfil.base_url_env), "falta base_url o base_url_env.")
+    debe(bool(perfil.base_url or perfil.base_url_env) or perfil.tipo == "anthropic", "falta base_url o base_url_env.")
+    if perfil.tipo == "anthropic":
+        _validar_anthropic(perfil, debe)
     debe(
         isinstance(perfil.modelos, list) and all(isinstance(m, str) for m in perfil.modelos),
         "modelos debe ser una lista de textos.",
@@ -212,6 +226,22 @@ def _perfil_desde(nombre: str, datos: object) -> Perfil:
         validar_url(perfil.base_url, f"perfil '{nombre}'")
     _validar_arranque(nombre, perfil)
     return perfil
+
+
+def _validar_anthropic(perfil: Perfil, debe: Callable[[bool, str], None]) -> None:
+    debe(perfil.herramientas == "nativo", 'un perfil anthropic usa herramientas = "nativo".')
+    debe(
+        perfil.esfuerzo is None or perfil.esfuerzo in NIVELES_ESFUERZO, f"esfuerzo debe ser uno de {NIVELES_ESFUERZO}."
+    )
+    debe(_entero_positivo(perfil.max_tokens), "max_tokens debe ser un entero positivo.")
+    debe(perfil.pensamiento in MODOS_PENSAMIENTO, f"pensamiento debe ser uno de {MODOS_PENSAMIENTO}.")
+    debe(
+        isinstance(perfil.reintentos, int) and 0 <= perfil.reintentos <= 10, "reintentos debe ser un entero de 0 a 10."
+    )
+
+
+def _entero_positivo(valor: object) -> bool:
+    return isinstance(valor, int) and not isinstance(valor, bool) and valor > 0
 
 
 def _cargar_secretos(ruta: Path) -> dict[str, str]:
@@ -252,6 +282,7 @@ def cargar(ruta: Path | None = None) -> Config:
         "denegar",
         "entorno_excluir",
         "instrucciones_proyecto",
+        "respaldo",
     }
     desconocidas = set(datos) - conocidas
     if desconocidas:
@@ -266,7 +297,7 @@ def cargar(ruta: Path | None = None) -> Config:
         raise ErrorConfig(f"{ruta}: permisos debe ser uno de {MODOS_PERMISOS}.")
 
     listas: dict[str, list[str]] = {}
-    for clave in ("permitir", "denegar", "entorno_excluir", "instrucciones_proyecto"):
+    for clave in ("permitir", "denegar", "entorno_excluir", "instrucciones_proyecto", "respaldo"):
         valor = datos.get(clave, [])
         if not isinstance(valor, list) or not all(isinstance(x, str) and x.strip() for x in valor):
             raise ErrorConfig(f"{ruta}: '{clave}' debe ser una lista de textos no vacíos.")
@@ -291,6 +322,12 @@ def cargar(ruta: Path | None = None) -> Config:
         if any("/" in n or "\\" in n or n in (".", "..") for n in listas["instrucciones_proyecto"]):
             raise ErrorConfig(f"{ruta}: 'instrucciones_proyecto' solo admite nombres de archivo, sin rutas.")
         config.instrucciones_proyecto = listas["instrucciones_proyecto"]
+    for entrada in listas["respaldo"]:
+        try:
+            separar_modelo(entrada, perfiles)
+        except ErrorConfig as e:
+            raise ErrorConfig(f"{ruta}: respaldo {entrada!r}: {e}") from None
+    config.respaldo = listas["respaldo"]
     defecto = datos.get("modelo_por_defecto")
     if defecto is None:
         config.avisos.append("No hay modelo_por_defecto: elige uno con /model perfil:modelo.")
