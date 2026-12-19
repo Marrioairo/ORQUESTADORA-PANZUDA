@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from panzuda import protocolo_json
+from panzuda.contexto import bloque_resumen
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro
 from panzuda.herramientas.esquema import validar
 from panzuda.mensajes import (
@@ -61,6 +62,8 @@ class OpcionesAgente:
     modo: str = "nativo"  # nativo | json | ninguno (del perfil)
     max_pasos: int = MAX_PASOS
     redactar: Callable[[str], str] = field(default=lambda t: t)
+    # Instrucciones del proyecto (AGENTS.md…) para el prompt de sistema: (nombre, texto). F4 §3.
+    instrucciones: tuple[str, str] | None = None
 
 
 @dataclass
@@ -68,8 +71,9 @@ class ResultadoTurno:
     ok: bool
     texto: str = ""
     error: ErrorProveedor | None = None
-    uso: Uso | None = None
+    uso: Uso | None = None  # del último paso: tamaño real del contexto en esa petición
     pasos: int = 0
+    uso_total: Uso | None = None  # suma de todos los pasos del turno (registro y coste, F4 §5)
 
 
 @dataclass
@@ -86,9 +90,18 @@ def truncar(texto: str, limite: int = MAX_RESULTADO) -> str:
     return texto[:limite] + f"\n[… truncado {len(texto) - limite} caracteres]"
 
 
-def sistema(raiz: str, opciones: OpcionesAgente | None) -> str | None:
-    if opciones is None or opciones.modo == "ninguno":
-        return None
+def sistema(raiz: str, opciones: OpcionesAgente | None, resumen: str | None = None) -> str | None:
+    """Prompt de sistema. ``resumen``: bloque de /compactar (F4 §4.3), que va al final."""
+    if opciones is None:
+        return resumen
+    if opciones.modo == "ninguno":
+        # Solo chat: sin instrucciones de herramientas, pero sí las del proyecto y el resumen (F4 §3).
+        partes = []
+        if opciones.instrucciones:
+            partes.append(f"Instrucciones del proyecto ({opciones.instrucciones[0]}):\n{opciones.instrucciones[1]}")
+        if resumen:
+            partes.append(resumen)
+        return "\n\n".join(partes) or None
     texto = (
         "Eres panzuda, un agente de consola. Directorio de trabajo: "
         f"{raiz}\n"
@@ -110,9 +123,18 @@ def sistema(raiz: str, opciones: OpcionesAgente | None) -> str | None:
         )
     if nombres - {"leer_archivo", "listar", "buscar"}:
         texto += "\nEl usuario puede denegar cualquier escritura o comando; si lo hace, respeta su motivo."
-    if opciones.modo == "json":
+    if opciones.instrucciones:
+        nombre, contenido = opciones.instrucciones
+        texto += f"\n\nInstrucciones del proyecto ({nombre}):\n{contenido}"
+    if resumen:
+        texto += "\n\n" + resumen
+    if opciones.modo == "json":  # el protocolo va al final, tras el resumen (F4 §4.3)
         texto += "\n\n" + protocolo_json.instrucciones(opciones.registro.esquemas())
     return texto
+
+
+def _sumar(a: Uso | None, b: Uso) -> Uso:
+    return Uso((a.entrada if a else 0) + b.entrada, (a.salida if a else 0) + b.salida)
 
 
 class Conversacion:
@@ -123,6 +145,17 @@ class Conversacion:
         # Modo json: resultados ya obtenidos del paso en curso (se conservan si se interrumpe).
         self._resultados_json: list[tuple[str, str, str]] = []
         self._errores_json: list[str] = []
+        # Uso acumulado del turno en curso; queda disponible aunque el turno se cancele.
+        self.uso_turno: Uso | None = None
+        # F4 §4.3: tras /compactar, el resumen (y la tarea original) van al prompt de sistema.
+        self.resumen: str | None = None
+        self.tarea: str | None = None
+        # F4 §2.2: se llama tras cada paso completo (assistant + resultados) para guardar la sesión.
+        self.al_paso: Callable[[], None] | None = None
+        # Uso aún no guardado en la sesión; quien persiste lo toma y lo pone a None.
+        self.uso_pendiente: Uso | None = None
+        # Motivo de la próxima cancelación si no la pidió el usuario (p. ej. --timeout en -p).
+        self.motivo_cancelacion: str | None = None
 
     async def turno(
         self,
@@ -144,17 +177,24 @@ class Conversacion:
         previo = len(self.historial)
         self.historial.append(Mensaje("user", entrada))
         self._pendientes = []
+        self.uso_turno = None
         try:
             resultado = await self._bucle(proveedor, modelo, al_evento, opciones)
         except asyncio.CancelledError:
-            self._reparar(previo, "cancelado por el usuario")
+            self._reparar(previo, self.motivo_cancelacion or "cancelado por el usuario")
+            self.motivo_cancelacion = None
             raise
         except BaseException:
             self._reparar(previo, "no ejecutado: error interno del harness")
             raise
         if not resultado.ok:
             self._reparar(previo, "no ejecutado: el turno terminó con un error")
+        resultado.uso_total = self.uso_turno
         return resultado
+
+    def bloque(self) -> str | None:
+        """Bloque del resumen para el prompt de sistema, o None si no se ha compactado."""
+        return bloque_resumen(self.tarea or "", self.resumen) if self.resumen else None
 
     # -- reparación del historial ----------------------------------------------------
 
@@ -185,7 +225,7 @@ class Conversacion:
         avisar = al_evento or (lambda _e: None)
         nativas = opciones is not None and opciones.modo == "nativo"
         esquemas = opciones.registro.esquemas() if nativas and opciones else []
-        texto_sistema = sistema(str(opciones.contexto.confinamiento.raiz), opciones) if opciones else None
+        texto_sistema = sistema(str(opciones.contexto.confinamiento.raiz) if opciones else "", opciones, self.bloque())
         max_pasos = opciones.max_pasos if opciones else 1
         uso: Uso | None = None
         invalidas = 0
@@ -194,6 +234,9 @@ class Conversacion:
             mensajes = ([Mensaje("system", texto_sistema)] if texto_sistema else []) + self.historial
             r, uso_paso = await self._recibir(proveedor, mensajes, esquemas, modelo, avisar)
             uso = uso_paso or uso
+            if uso_paso:
+                self.uso_turno = _sumar(self.uso_turno, uso_paso)
+                self.uso_pendiente = _sumar(self.uso_pendiente, uso_paso)
             if r.error:
                 return ResultadoTurno(False, error=r.error, uso=uso, pasos=paso)
 
@@ -246,6 +289,8 @@ class Conversacion:
                     )
                 )
                 self._resultados_json, self._errores_json = [], []
+            if self.al_paso:
+                self.al_paso()  # paso completo (assistant + todos sus resultados): se puede guardar
 
             invalidas = invalidas + 1 if paso_invalido else 0
             if invalidas >= MAX_INVALIDAS_SEGUIDAS:

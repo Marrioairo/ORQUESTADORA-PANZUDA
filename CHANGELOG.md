@@ -2,6 +2,21 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.4.0] - 2026-12-16 · F4: sesiones, contexto y modo no interactivo
+
+### Añadido
+- **Sesiones JSONL** en `%LOCALAPPDATA%\panzuda\sesiones` o `~/.local/share/panzuda/sesiones`:
+  - Se guardan **paso a paso**: si el proceso muere a mitad de una tarea, se conservan los pasos terminados.
+  - Todo texto se redacta antes de llegar al disco (los argumentos, conservando el JSON). Permisos 0600/0700 en POSIX.
+  - Lectura tolerante: las líneas rotas o manipuladas se descartan con aviso y el historial se repara entero.
+  - Bloqueo del sistema operativo: una sesión solo la escribe un proceso.
+  - `--resume [id]` (sin id: la más reciente de este directorio), `--sin-sesion`, `/sesion [lista | nueva | reanudar <id> | borrar <id>]`.
+- **Instrucciones del proyecto:** se carga el primero que exista de `AGENTS.md`, `KRISHNA.md` o `CLAUDE.md` (configurable con `instrucciones_proyecto`), hasta 32 000 caracteres.
+- **Contexto:** conteo de tokens (estimado o real), aviso al 80 % de `contexto`, `/contexto [recargar]`.
+- **`/compactar [N]`:** resume los turnos antiguos con el modelo activo y conserva los últimos N. El resumen y la tarea original van al prompt de sistema, no al historial.
+- **Uso y coste:** uso acumulado por modelo en la sesión; `precio_entrada` y `precio_salida` ($/Mtok) en el perfil para un coste estimado.
+- **Modo no interactivo `-p "tarea"`** (o `-p -` para stdin): texto final a stdout, progreso a stderr, nunca pregunta (lo que requiere confirmación se deniega), `--timeout S`, códigos 0/1/2/130.
+
 ## [0.3.0] - 2026-12-16 · F3: edición y ejecución con permisos
 
 ### Añadido

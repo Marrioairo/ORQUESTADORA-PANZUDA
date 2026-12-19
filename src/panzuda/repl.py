@@ -15,6 +15,7 @@ from typing import TypeVar
 from rich.console import Console
 from rich.markup import escape
 
+from panzuda import sesiones
 from panzuda.config import (
     MODOS_PERMISOS,
     Config,
@@ -24,6 +25,16 @@ from panzuda.config import (
     separar_modelo,
     validar_url,
 )
+from panzuda.contexto import (
+    FalloCompactar,
+    Instrucciones,
+    NadaQueCompactar,
+    cargar_instrucciones,
+    compactar,
+    debe_avisar,
+    estimar_tokens,
+    inicios_de_turno,
+)
 from panzuda.conversacion import (
     Confirmador,
     Conversacion,
@@ -32,13 +43,15 @@ from panzuda.conversacion import (
     OpcionesAgente,
     ResultadoHerramienta,
     ResultadoTurno,
+    sistema,
 )
 from panzuda.herramientas import Contexto, registro_completo
 from panzuda.herramientas.rutas import Confinamiento
-from panzuda.mensajes import ErrorProveedor, RazonamientoDelta, TextoDelta
+from panzuda.mensajes import ErrorProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
 from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
 from panzuda.seguridad import Redactor
+from panzuda.sesiones import DatosSesion, ErrorSesion, Sesion
 
 T = TypeVar("T")
 
@@ -52,6 +65,9 @@ Comandos:
   /tools                     herramientas disponibles y modo de permisos
   /permisos                  modo y reglas de permisos
   /permisos <modo>           cambia a solo_lectura, preguntar o automatico
+  /sesion                    sesión actual; /sesion lista | nueva | reanudar <id> | borrar <id>
+  /contexto                  tokens, instrucciones del proyecto y uso; /contexto recargar
+  /compactar [N]             resume los turnos antiguos y conserva los últimos N (por defecto 2)
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -75,6 +91,8 @@ class Estado:
         fabrica: FabricaProveedor = crear_proveedor,
         raiz: Path | None = None,
         confirmar: Confirmador | None = None,
+        guardar_sesion: bool = False,
+        dir_sesiones: Path | None = None,
     ) -> None:
         self.config = config
         self.confinamiento = Confinamiento(raiz or Path.cwd())
@@ -91,7 +109,9 @@ class Estado:
         self.arrancados: dict[str, subprocess.Popen[bytes]] = {}
         self.consola = consola
         self.redactor = Redactor()
-        self.conversacion = Conversacion()
+        self.guardar_sesion = guardar_sesion
+        self.guardado_roto = False
+        self.conversacion = self._nueva_conversacion()
         self.urls: dict[str, str] = {}
         self.perfil: str | None = None
         self.modelo: str | None = None
@@ -103,6 +123,106 @@ class Estado:
                 self.redactor.registrar(config.clave(perfil))
             except ErrorConfig:
                 pass
+        # F4: sesión (se crea el archivo con el primer turno), instrucciones del proyecto y contexto.
+        self.dir_sesiones = dir_sesiones
+        self.sesion: Sesion | None = None
+        self.ultimo_uso: Uso | None = None
+        self.instrucciones: Instrucciones | None = None
+        self.recargar_instrucciones()
+
+    def recargar_instrucciones(self) -> None:
+        self.instrucciones, avisos = cargar_instrucciones(self.confinamiento, self.config.instrucciones_proyecto)
+        self.config.avisos.extend(a for a in avisos if a not in self.config.avisos)
+
+    # --- Sesión (spec F4 §2) ---------------------------------------------------------
+
+    def _nueva_conversacion(self) -> Conversacion:
+        conversacion = Conversacion()
+        conversacion.al_paso = self.persistir  # guardar tras cada paso completo (F4 §2.2)
+        return conversacion
+
+    def persistir(self) -> None:
+        """Guarda los mensajes nuevos (por índice) y el uso pendiente.
+
+        Un fallo de disco o de bloqueo avisa una vez y deja de guardar; la sesión del REPL sigue (F4 §2.2).
+        """
+        if not self.guardar_sesion or self.guardado_roto:
+            return
+        conversacion = self.conversacion
+        uso = conversacion.uso_pendiente
+        try:
+            if self.sesion is None:
+                if not conversacion.historial:
+                    # Turno fallido sin pasos: aún no hay archivo. El uso se descarta en vez de atribuirlo
+                    # después a otro modelo (no se ha creado la sesión que lo registraría).
+                    conversacion.uso_pendiente = None
+                    return
+                modelo = self.etiqueta if self.perfil else None
+                self.sesion = Sesion.crear(self.confinamiento.raiz, modelo, self.redactor, self.dir_sesiones)
+            self.sesion.guardar_historial(
+                conversacion.historial, (self.etiqueta, uso.entrada, uso.salida) if uso else None
+            )
+            conversacion.uso_pendiente = None
+        except (OSError, ErrorSesion, ValueError) as e:
+            self.guardado_roto = True
+            detalle = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
+            mostrar_error(
+                self.consola,
+                self.redactor,
+                f"No se pudo guardar la sesión ({detalle}). Esta ejecución deja de guardarla; el REPL sigue.",
+            )
+
+    def cerrar_sesion(self) -> None:
+        if self.sesion is not None:
+            self.sesion.cerrar()
+            self.sesion = None
+
+    def reanudar(self, datos: DatosSesion) -> list[str]:
+        """Sustituye la conversación por la de la sesión. Devuelve avisos para mostrar.
+
+        Lanza ErrorSesion (sin cambiar nada) si la sesión está en uso o ya es la actual.
+        """
+        if self.sesion is not None and self.sesion.id == datos.id:
+            raise ErrorSesion(f"la sesión {datos.id} ya es la sesión actual")
+        nueva = None
+        if self.guardar_sesion and not self.guardado_roto:
+            nueva, datos = Sesion.continuar(datos, self.redactor)  # datos releídos bajo el bloqueo
+        self.cerrar_sesion()
+        self.sesion = nueva
+        avisos = list(datos.avisos)
+        self.conversacion = self._nueva_conversacion()
+        self.conversacion.historial = list(datos.historial)
+        self.conversacion.resumen, self.conversacion.tarea = datos.resumen, datos.tarea
+        self.ultimo_uso = None
+        if datos.modelo:
+            try:
+                self.elegir_modelo(datos.modelo, registrar=False)
+            except ErrorConfig:
+                avisos.append(f"El modelo de la sesión ({datos.modelo}) ya no está configurado; elige otro con /model.")
+        if datos.raiz and not sesiones.misma_ruta(datos.raiz, self.confinamiento.raiz):
+            avisos.append(f"La sesión se creó en {datos.raiz}; las herramientas trabajan en {self.confinamiento.raiz}.")
+        return avisos
+
+    def nueva_sesion(self) -> None:
+        self.cerrar_sesion()
+        self.conversacion = self._nueva_conversacion()
+        self.ultimo_uso = None
+
+    def borrar_sesion(self, id_sesion: str) -> None:
+        if self.sesion is not None and self.sesion.id == id_sesion:
+            raise ErrorSesion("es la sesión actual; usa /sesion nueva antes de borrarla")
+        sesiones.borrar(id_sesion, self.dir_sesiones)
+
+    def tokens(self) -> tuple[int, bool]:
+        """(tokens, es_real). Real: uso del último paso del último turno (F4 §4.1)."""
+        if self.ultimo_uso is not None:
+            return self.ultimo_uso.entrada + self.ultimo_uso.salida, True
+        opciones = self.opciones() if self.perfil else None
+        sistema_txt = sistema(str(self.confinamiento.raiz), opciones, self.conversacion.bloque())
+        return estimar_tokens(self.conversacion.historial, sistema_txt), False
+
+    def limite_contexto(self) -> int | None:
+        return self.config.perfiles[self.perfil].contexto if self.perfil else None
 
     @property
     def etiqueta(self) -> str:
@@ -145,11 +265,20 @@ class Estado:
             confirmar=self.confirmar,
             modo=modo,
             redactar=self.redactor,
+            instrucciones=(self.instrucciones.nombre, self.instrucciones.texto) if self.instrucciones else None,
         )
 
-    def elegir_modelo(self, texto: str) -> None:
+    def elegir_modelo(self, texto: str, registrar: bool = True) -> None:
         perfil, modelo = separar_modelo(texto, self.config.perfiles)
+        cambia = (perfil, modelo) != (self.perfil, self.modelo)
         self.perfil, self.modelo = perfil, modelo
+        if registrar and cambia and self.sesion is not None and not self.guardado_roto:
+            try:
+                self.sesion.modelo(self.etiqueta)
+            except OSError as e:
+                self.guardado_roto = True
+                aviso = f"No se pudo guardar la sesión ({e.strerror or e}); se deja de guardar."
+                mostrar_error(self.consola, self.redactor, aviso)
 
     def fijar_url(self, nombre: str, url: str) -> None:
         if nombre not in self.config.perfiles:
@@ -167,10 +296,11 @@ class Estado:
 class Pintor:
     """Muestra el stream: texto normal y razonamiento atenuado, siempre redactado."""
 
-    def __init__(self, consola: Console, redactor: Redactor) -> None:
+    def __init__(self, consola: Console, redactor: Redactor, mostrar_texto: bool = True) -> None:
         self._c = consola
         self._r = redactor
         self._modo: str | None = None
+        self._texto = mostrar_texto  # en -p el texto va a stdout al final y aquí solo el progreso
 
     def __call__(self, evento: EventoTurno) -> None:
         if isinstance(evento, EjecucionHerramienta):
@@ -181,6 +311,8 @@ class Pintor:
             self._cambiar(None)
             marca = "[green]  ✓[/]" if evento.ok else "[red]  ✗[/]"
             self._c.print(f"{marca} [dim]{_seguro(self._r, evento.resumen)}[/]", emoji=False)
+        elif not self._texto:
+            return
         elif isinstance(evento, RazonamientoDelta):
             self._cambiar("razonamiento")
             self._c.print(
@@ -301,6 +433,12 @@ async def comando(estado: Estado, linea: str) -> bool:
             _cmd_tools(estado)
         elif nombre == "/permisos":
             await _cmd_permisos(estado, args)
+        elif nombre == "/sesion":
+            _cmd_sesion(estado, args)
+        elif nombre == "/contexto":
+            _cmd_contexto(estado, args)
+        elif nombre == "/compactar":
+            await _cmd_compactar(estado, args)
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
@@ -350,6 +488,137 @@ def _cmd_tools(estado: Estado) -> None:
     )
     for h in estado.registro_activo().todas():
         c.print(f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria})[/] {escape(h.descripcion)}")
+
+
+def _cmd_sesion(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    sub = args[0].lower() if args else ""
+    try:
+        if not sub:
+            if not estado.guardar_sesion:
+                c.print("Esta ejecución no guarda la sesión (--sin-sesion).")
+            elif estado.sesion is None:
+                c.print("La sesión se guardará con el primer turno.")
+            else:
+                c.print(f"Sesión {escape(estado.sesion.id)} · {escape(str(estado.sesion.ruta))}")
+            c.print(f"Mensajes en el historial: {len(estado.conversacion.historial)}")
+        elif sub == "lista" and len(args) == 1:
+            filas = sesiones.resumen(sesiones.listar(estado.dir_sesiones)[:10])
+            if not filas:
+                c.print("No hay sesiones guardadas.")
+            for id_, raiz, primero in filas:
+                c.print(
+                    f"  [cyan]{escape(id_)}[/] [dim]{_seguro(estado.redactor, raiz)}[/] "
+                    f"{_seguro(estado.redactor, primero[:60])}",
+                    emoji=False,
+                )
+        elif sub == "nueva" and len(args) == 1:
+            estado.nueva_sesion()
+            c.print("Sesión nueva: historial vacío.")
+        elif sub == "borrar" and len(args) == 2:
+            estado.borrar_sesion(args[1])
+            c.print(f"Sesión {escape(args[1])} borrada.")
+        elif sub == "reanudar" and len(args) == 2:
+            datos = sesiones.leer(sesiones.ruta_de(args[1], estado.dir_sesiones))
+            for aviso in estado.reanudar(datos):
+                c.print(f"[yellow]Aviso:[/] {_seguro(estado.redactor, aviso)}", emoji=False)
+            c.print(
+                f"Sesión {escape(datos.id)} reanudada: {len(datos.historial)} mensajes · modelo "
+                f"{escape(estado.etiqueta)}."
+            )
+        else:
+            c.print("Uso: /sesion [lista | nueva | reanudar <id> | borrar <id>]")
+    except (ErrorSesion, OSError) as e:
+        mostrar_error(c, estado.redactor, str(e))
+
+
+def _cmd_contexto(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    if args and args[0].lower() == "recargar":
+        estado.recargar_instrucciones()
+    tokens, real = estado.tokens()
+    limite = estado.limite_contexto()
+    tipo = "según el último uso" if real else "estimados"
+    porcentaje = f" de {limite} ({tokens / limite:.0%})" if limite else " (el perfil no declara 'contexto')"
+    c.print(f"Tokens {tipo}: {tokens}{porcentaje}")
+    historial = estado.conversacion.historial
+    c.print(f"Mensajes: {len(historial)} · turnos: {len(inicios_de_turno(historial))}")
+    if estado.instrucciones:
+        extra = " (truncadas)" if estado.instrucciones.truncado else ""
+        nombre, n = escape(estado.instrucciones.nombre), len(estado.instrucciones.texto)
+        c.print(f"Instrucciones del proyecto: {nombre}, {n} caracteres{extra}")
+    else:
+        c.print(f"Instrucciones del proyecto: ninguna ({escape(', '.join(estado.config.instrucciones_proyecto))})")
+    uso = estado.sesion.uso if estado.sesion else {}
+    for etiqueta, (entrada, salida) in sorted(uso.items()):
+        linea = f"Uso de {etiqueta}: entrada {entrada} · salida {salida}"
+        coste = coste_estimado(estado.config, etiqueta, entrada, salida)
+        if coste is not None:
+            linea += f" · coste estimado ${coste:.4f}"
+        c.print(escape(linea))
+
+
+def coste_estimado(config: Config, etiqueta: str, entrada: int, salida: int) -> float | None:
+    perfil = config.perfiles.get(etiqueta.split(":", 1)[0])
+    if perfil is None or (perfil.precio_entrada is None and perfil.precio_salida is None):
+        return None
+    return entrada * (perfil.precio_entrada or 0) / 1e6 + salida * (perfil.precio_salida or 0) / 1e6
+
+
+async def _cmd_compactar(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    if len(args) > 1 or (args and not args[0].isdigit()):
+        c.print("Uso: /compactar [N]  (N = turnos recientes que se conservan, por defecto 2)")
+        return
+    if not estado.perfil or not estado.modelo:
+        mostrar_error(c, estado.redactor, "No hay modelo activo para resumir. Elige uno con /model.")
+        return
+    conservar = int(args[0]) if args else 2
+    c.print("[dim]Compactando con el modelo activo…[/]")
+    try:
+        conversacion = estado.conversacion
+        resultado = await compactar(
+            conversacion.historial,
+            estado.proveedor(estado.perfil),
+            estado.modelo,
+            conservar,
+            estado.redactor,
+            resumen_previo=conversacion.resumen,
+            tarea_previa=conversacion.tarea,
+            limite_contexto=estado.limite_contexto(),
+        )
+    except NadaQueCompactar as e:
+        c.print(escape(str(e)) + ".")
+        return
+    except FalloCompactar as e:
+        mostrar_error(c, estado.redactor, e.error)
+        c.print("El historial no ha cambiado.")
+        return
+    except ErrorConfig as e:
+        mostrar_error(c, estado.redactor, e)
+        return
+    antes, _ = estado.tokens()
+    conversacion.historial = resultado.historial
+    # El resumen se redacta antes de entrar en el prompt y en el disco (F4 §4.3).
+    conversacion.resumen, conversacion.tarea = estado.redactor(resultado.resumen), estado.redactor(resultado.tarea)
+    estado.ultimo_uso = None
+    if resultado.uso is not None:
+        conversacion.uso_pendiente = Uso(
+            (conversacion.uso_pendiente.entrada if conversacion.uso_pendiente else 0) + resultado.uso.entrada,
+            (conversacion.uso_pendiente.salida if conversacion.uso_pendiente else 0) + resultado.uso.salida,
+        )
+    if estado.guardar_sesion and estado.sesion is not None and not estado.guardado_roto:
+        try:
+            estado.sesion.compactado(conversacion.historial, conversacion.resumen, conversacion.tarea)
+        except OSError as e:
+            estado.guardado_roto = True
+            mostrar_error(c, estado.redactor, f"No se pudo guardar la sesión ({e.strerror or e}); se deja de guardar.")
+    estado.persistir()  # el uso de la compactación (F4 §4.3)
+    despues, _ = estado.tokens()
+    c.print(
+        f"Compactado: {resultado.resumidos} mensajes resumidos; se conservan los últimos "
+        f"{resultado.conservados} turnos. Tokens: ~{antes} → ~{despues}."
+    )
 
 
 async def _cmd_permisos(estado: Estado, args: list[str]) -> None:
@@ -477,9 +746,14 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
         )
     except Exception as e:  # noqa: BLE001 - un fallo inesperado no debe cerrar la sesión (RF-01)
         pintor.cerrar()
+        estado.ultimo_uso = None
+        estado.persistir()  # el historial ya está reparado por Conversacion.turno
         mostrar_error(c, estado.redactor, f"Fallo inesperado ({type(e).__name__}): {e}. La sesión sigue abierta.")
         return None
     pintor.cerrar()
+    # El historial ya está reparado (también si se canceló): se guarda tal cual (F4 §2.2).
+    estado.ultimo_uso = resultado.uso if resultado is not None and not cancelado else None
+    estado.persistir()
     if cancelado:
         c.print("[yellow]Turno cancelado.[/] La respuesta parcial no se guardó en el historial.")
         return None
@@ -488,7 +762,18 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
         mostrar_error(c, estado.redactor, resultado.error)
     elif resultado.uso:
         c.print(f"[dim]tokens: entrada {resultado.uso.entrada} · salida {resultado.uso.salida}[/]")
+    avisar_contexto(estado)
     return resultado
+
+
+def avisar_contexto(estado: Estado) -> None:
+    tokens, _real = estado.tokens()
+    limite = estado.limite_contexto()
+    if limite and debe_avisar(tokens, limite):
+        estado.consola.print(
+            f"[yellow]El contexto va por {tokens}/{limite} tokens ({tokens / limite:.0%}).[/] "
+            "Usa /compactar para resumir los turnos antiguos."
+        )
 
 
 def _pintar_vista(consola: Console, vista: str) -> None:
@@ -549,11 +834,7 @@ def _ignorar_sigint(_signum: int, _frame: object) -> None:
 
 
 def _dir_datos() -> Path:
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(base) / "panzuda"
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "panzuda"
+    return sesiones.dir_datos()
 
 
 async def bucle(estado: Estado) -> int:
@@ -582,12 +863,13 @@ async def bucle(estado: Estado) -> int:
     # cerrar la sesión (el manejador de asyncio.run cancelaría el programa entero).
     signal.signal(signal.SIGINT, _ignorar_sigint)
     c.print(f"[bold]panzuda[/] · modelo: [bold]{escape(estado.etiqueta)}[/] · /ayuda para ver los comandos")
-    for aviso in estado.config.avisos:
-        c.print(f"[yellow]Aviso:[/] {escape(aviso)}")
+    for aviso in estado.config.avisos:  # pueden traer texto del archivo de sesión: se hace visible
+        c.print(f"[yellow]Aviso:[/] {escape(visible(aviso))}")
     try:
         return await _leer_ordenes(estado, sesion)
     finally:
         detener_arrancados(estado)
+        estado.cerrar_sesion()
 
 
 async def _leer_ordenes(estado: Estado, sesion: object) -> int:
