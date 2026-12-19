@@ -83,6 +83,7 @@ async def ejecutar(estado: Estado, tarea: str, salida: TextIO, timeout: float | 
 async def _turno(estado: Estado, proveedor: Provider, tarea: str, salida: TextIO, timeout: float | None) -> int:
     c = estado.consola
     pintor = Pintor(c, estado.redactor, mostrar_texto=False)
+    estado.cambios.nuevo_turno()  # F10 §2.1
     coro = estado.conversacion.turno(proveedor, estado.modelo, tarea, pintor, estado.opciones())
     tarea_turno = asyncio.ensure_future(coro)
     try:

@@ -20,6 +20,7 @@ from rich.markup import escape
 
 from panzuda import informe, sesiones
 from panzuda.alcance import Alcance, ErrorAlcance, RegistroHuellas, cargar_alcance, ruta_huellas
+from panzuda.cambios import CambioArchivo, RegistroCambios
 from panzuda.config import (
     MODOS_PERMISOS,
     Config,
@@ -45,13 +46,17 @@ from panzuda.conversacion import (
     Conversacion,
     EjecucionHerramienta,
     OpcionesAgente,
+    ResultadoEjecucion,
     ResultadoHerramienta,
     ResultadoTurno,
     sistema,
+    truncar_extremos,
 )
 from panzuda.evidencias import Evidencias
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
 from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
+from panzuda.herramientas.ejecucion import TIMEOUT_DEFECTO
+from panzuda.herramientas.escritura import diff_unificado
 from panzuda.herramientas.hallazgos import registrar_hallazgo
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp, mensaje_bloqueo_mcp
@@ -68,6 +73,7 @@ from panzuda.privacidad import (
 )
 from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
 from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
+from panzuda.pruebas_proyecto import Aceptaciones, ConfigPruebas, cargar_pruebas, validar_comando
 from panzuda.seguridad import Redactor, host_de
 from panzuda.sesiones import DatosSesion, ErrorSesion, Sesion
 from panzuda.subagentes import Delegador, EventoSubagente, FinSubagente, InicioSubagente, roles
@@ -97,6 +103,10 @@ Comandos:
   /evidencias                registro de evidencias de las herramientas de red y su verificación
   /hallazgos                 hallazgos registrados en el alcance cargado
   /informe [ruta]            informe en Markdown del alcance (nunca sobrescribe un archivo)
+  /diff [todo]               cambios de panzuda del último turno (o de toda la sesión)
+  /deshacer                  revierte los archivos del último turno con cambios (repítelo para retroceder)
+  /pruebas                   comando de pruebas del proyecto y bucle automático
+  /pruebas correr | aceptar | comando <cmd> | auto [N|off]   ejecuta, acepta, fija o activa el bucle
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -177,6 +187,17 @@ class Estado:
         pasadas += [n for d in config.mcp.values() for n in d.entorno_pasar]
         for nombre in pasadas:
             self.redactor.registrar(os.environ.get(nombre))
+        # F10: registro de cambios, nota tras /deshacer y comando de pruebas.
+        self.cambios = RegistroCambios()
+        self.nota_pendiente: str | None = None
+        self._deshechos: list[str] = []
+        self.pruebas_auto = 0  # rondas de corrección del bucle; 0 = apagado
+        self.pruebas_sesion: str | None = None
+        self.pruebas_timeout: int | None = None
+        self.pruebas_archivo: ConfigPruebas | None = None
+        self.pruebas_aceptado = False
+        self.aceptaciones = Aceptaciones(sesiones.dir_datos() / "pruebas_aceptadas.json")
+        self._cargar_pruebas()
         # F4: sesión (se crea el archivo con el primer turno), instrucciones del proyecto y contexto.
         self.dir_sesiones = dir_sesiones
         self.sesion: Sesion | None = None
@@ -393,6 +414,7 @@ class Estado:
                 f"/privacidad {datos.nivel_max} para recuperarlo."
             )
         self.conversacion = self._nueva_conversacion()
+        self.olvidar_cambios()
         self.conversacion.historial = list(datos.historial)
         self.conversacion.resumen, self.conversacion.tarea = datos.resumen, datos.tarea
         self.ultimo_uso = None
@@ -430,6 +452,62 @@ class Estado:
         self.cerrar_sesion()
         self.conversacion = self._nueva_conversacion()
         self.ultimo_uso = None
+        self.olvidar_cambios()
+
+    def olvidar_cambios(self) -> None:
+        """/sesion nueva y /sesion reanudar: el registro de cambios y la nota pendiente se vacían (F10 §2.2)."""
+        self.cambios.vaciar()
+        self.nota_pendiente, self._deshechos = None, []
+
+    # --- F10: comando de pruebas ----------------------------------------------------------
+
+    def _cargar_pruebas(self) -> None:
+        avisos = self.config.avisos
+        try:
+            cfg = cargar_pruebas(self.confinamiento.raiz)
+        except ErrorConfig as e:
+            avisos.append(f"Comando de pruebas ignorado: {e}")
+            return
+        if cfg is None:
+            return
+        self.pruebas_archivo = cfg
+        estado = self.aceptaciones.estado(cfg)
+        if self.aceptaciones.aviso:
+            avisos.append(self.aceptaciones.aviso)
+        self.pruebas_aceptado = estado == "aceptado"
+        if self.pruebas_aceptado:
+            avisos.append(f"Pruebas del proyecto: {cfg.comando} ({cfg.ruta})")
+        elif estado == "cambiado":
+            avisos.append(
+                f"El comando de pruebas del proyecto cambió desde que lo aceptaste: {cfg.comando} ({cfg.ruta}). "
+                "Revísalo y acéptalo con /pruebas aceptar."
+            )
+        else:
+            avisos.append(
+                f"El proyecto propone el comando de pruebas: {cfg.comando} ({cfg.ruta}). "
+                "Revísalo y acéptalo con /pruebas aceptar."
+            )
+
+    def comando_pruebas(self) -> tuple[str, int, str] | None:
+        """(comando, timeout, origen) activo: el de la sesión o el del archivo ya aceptado (§2.4)."""
+        if self.pruebas_sesion:
+            comando, timeout, origen = self.pruebas_sesion, TIMEOUT_DEFECTO, "sesión"
+        elif self.pruebas_archivo is not None and self.pruebas_aceptado:
+            cfg = self.pruebas_archivo
+            comando, timeout, origen = cfg.comando, cfg.timeout_s, str(cfg.ruta)
+        else:
+            return None
+        return comando, self.pruebas_timeout or timeout, origen
+
+    def anotar_deshecho(self, rutas: list[str]) -> None:
+        """Nota para el modelo tras /deshacer; varios seguidos se acumulan (§2.2, m9)."""
+        for r in rutas:
+            if r not in self._deshechos:
+                self._deshechos.append(r)
+        self.nota_pendiente = (
+            f"[panzuda: el usuario deshizo tus cambios del último turno en: {', '.join(self._deshechos)}; "
+            "esos archivos vuelven a su contenido anterior.]"
+        )
 
     def borrar_sesion(self, id_sesion: str) -> None:
         if self.sesion is not None and self.sesion.id == id_sesion:
@@ -523,6 +601,7 @@ class Estado:
             self.confinamiento,
             entorno_nombres=self.config.variables_protegidas(),
             entorno_patrones=tuple(self.config.entorno_excluir),
+            cambios=self.cambios,
         )
 
     def registro_activo(self):  # type: ignore[no-untyped-def]
@@ -582,6 +661,7 @@ class Estado:
             modo=modo,
             redactar=self.redactor,
             instrucciones=(self.instrucciones.nombre, self.instrucciones.texto) if self.instrucciones else None,
+            pruebas=self.redactor(activo[0]) if (activo := self.comando_pruebas()) else None,
         )
 
     def elegir_modelo(self, texto: str, registrar: bool = True) -> None:
@@ -819,11 +899,138 @@ async def comando(estado: Estado, linea: str) -> bool:
             _cmd_hallazgos(estado)
         elif nombre == "/informe":
             _cmd_informe(estado, linea.strip().split(maxsplit=1)[1:])
+        elif nombre == "/deshacer":
+            _cmd_deshacer(estado, args)
+        elif nombre == "/diff":
+            _cmd_diff(estado, args)
+        elif nombre == "/pruebas":
+            await _cmd_pruebas(estado, linea.strip().split(maxsplit=2)[1:])
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
         mostrar_error(c, estado.redactor, e)
     return True
+
+
+def _cmd_deshacer(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    if args:
+        c.print("Uso: /deshacer")
+        return
+    informe_ = estado.cambios.deshacer(estado.confinamiento)
+    if informe_.aviso:
+        c.print(f"[yellow]{escape(informe_.aviso[0].upper() + informe_.aviso[1:])}[/]")
+        return
+    for rel in informe_.restaurados:
+        c.print(f"[green]  ↶ restaurado[/] {_seguro(estado.redactor, rel)}")
+    for rel, motivo in informe_.saltados:
+        c.print(f"[yellow]  ✗ saltado[/] {_seguro(estado.redactor, rel)}: {_seguro(estado.redactor, motivo)}")
+    if informe_.restaurados:
+        estado.anotar_deshecho(informe_.restaurados)
+
+
+def _texto_de(datos: bytes) -> str | None:
+    if b"\x00" in datos[:8192]:
+        return None
+    try:
+        return datos.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+
+
+def _diff_de(estado: Estado, cambio: CambioArchivo) -> str:
+    """Diff entre el original y el contenido actual de un archivo (§2.3)."""
+    rel = cambio.rel
+    try:
+        actual: bytes | None = estado.confinamiento.resolver(rel).read_bytes()
+    except FileNotFoundError:
+        actual = None
+    except Exception as e:  # noqa: BLE001 - fuera del confinamiento, permisos…: se muestra y se sigue
+        return f"--- {rel}\n(no se puede leer: {e})"
+    if actual is None:
+        return f"--- a/{rel}\n+++ /dev/null\n(borrado)"
+    original = cambio.original or b""
+    if actual == original and cambio.original is not None:
+        return f"--- {rel}\n(sin cambios respecto al original)"
+    antes, despues = _texto_de(original), _texto_de(actual)
+    if antes is None or despues is None:
+        return f"--- {rel}\n(binario o no UTF-8)"
+    diff = diff_unificado(antes, despues, rel, nuevo=cambio.original is None)
+    return diff or f"--- {rel}\n(solo cambian los saltos de línea o el BOM)"
+
+
+def _cmd_diff(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    if args not in ([], ["todo"]):
+        c.print("Uso: /diff [todo]")
+        return
+    cambios = estado.cambios.sesion() if args else (estado.cambios.ultimo() or [])
+    if not cambios:
+        c.print("No hay cambios de panzuda en esta sesión." if args else "No hay cambios de panzuda que mostrar.")
+        return
+    for cambio in cambios:
+        _pintar_vista(c, estado.redactor(_diff_de(estado, cambio)))
+
+
+async def _cmd_pruebas(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    sub = args[0].lower() if args else ""
+    if not sub:
+        activo = estado.comando_pruebas()
+        if activo:
+            comando_, timeout, origen = activo
+            c.print(
+                f"Comando de pruebas: [bold]{_seguro(estado.redactor, comando_)}[/] "
+                f"({_seguro(estado.redactor, origen)}) · tiempo máximo {timeout} s"
+            )
+        else:
+            c.print("No hay comando de pruebas activo. Define .panzuda/pruebas.toml o usa /pruebas comando <cmd>.")
+        archivo = estado.pruebas_archivo
+        if archivo is not None and not estado.pruebas_aceptado:
+            c.print(
+                f"Propuesto por el proyecto (sin aceptar): {_seguro(estado.redactor, archivo.comando)} "
+                f"({_seguro(estado.redactor, str(archivo.ruta))}). Acéptalo con /pruebas aceptar."
+            )
+        estado_auto = f"activado ({estado.pruebas_auto} rondas)" if estado.pruebas_auto else "desactivado"
+        c.print(f"Bucle automático: {estado_auto}")
+        return
+    if sub == "correr" and len(args) == 1:
+        r = await correr_pruebas(estado)
+        if r is not None and r.ejecutada:
+            _pintar_vista(c, r.contenido)
+        return
+    if sub == "aceptar" and len(args) == 1:
+        archivo = estado.pruebas_archivo
+        if archivo is None:
+            c.print("El proyecto no propone ningún comando de pruebas (.panzuda/pruebas.toml).")
+            return
+        estado.pruebas_aceptado = True  # el leído al arrancar, sin releer (§2.4, m-a)
+        try:
+            estado.aceptaciones.aceptar(archivo)
+        except OSError as e:
+            c.print(f"[yellow]Aceptado solo para esta sesión:[/] no se pudo guardar ({escape(str(e.strerror or e))}).")
+        c.print(f"Comando de pruebas aceptado: [bold]{_seguro(estado.redactor, archivo.comando)}[/]")
+        return
+    if sub == "comando" and len(args) == 2:
+        estado.pruebas_sesion = validar_comando(args[1], "/pruebas comando")
+        c.print(f"Comando de pruebas para esta sesión: [bold]{_seguro(estado.redactor, estado.pruebas_sesion)}[/]")
+        return
+    if sub == "auto":
+        valor = args[1].strip().lower() if len(args) == 2 else "3"
+        if valor == "off":
+            estado.pruebas_auto = 0
+            c.print("Bucle automático de pruebas desactivado.")
+            return
+        if estado.comando_pruebas() is None:
+            c.print("[yellow]No hay comando de pruebas activo:[/] define o acepta uno antes de activar el bucle.")
+            return
+        if not valor.isdigit() or not 1 <= int(valor) <= 10:
+            c.print("Uso: /pruebas auto [N|off], con N entre 1 y 10.")
+            return
+        estado.pruebas_auto = int(valor)
+        c.print(f"Bucle automático de pruebas activado: hasta {estado.pruebas_auto} rondas de corrección.")
+        return
+    c.print("Uso: /pruebas [correr | aceptar | comando <cmd> | auto [N|off]]")
 
 
 AVISO_SIN_RED = "sin marca de red: sus herramientas no pasan por el alcance (declara red = [] o red = [...])"
@@ -1389,6 +1596,20 @@ def detener_arrancados(estado: Estado) -> None:
 
 
 async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
+    """Un turno del usuario y, si está activo y el turno cambió archivos, el bucle de pruebas (F10 §2.6)."""
+    resultado = await _turno(estado, entrada)
+    if (
+        resultado is not None
+        and resultado.ok
+        and estado.pruebas_auto
+        and estado.cambios.hubo_cambios_en_turno()
+        and estado.comando_pruebas() is not None
+    ):
+        await bucle_pruebas(estado)
+    return resultado
+
+
+async def _turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
     c = estado.consola
     if not estado.perfil or not estado.modelo:
         mostrar_error(
@@ -1403,6 +1624,17 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
     except ErrorConfig as e:
         mostrar_error(c, estado.redactor, e)
         return None
+    # F10 §2.2: la nota de /deshacer va delante de la entrada; si el turno no termina bien, sigue pendiente.
+    nota, deshechos = estado.nota_pendiente, list(estado._deshechos)
+    estado.nota_pendiente, estado._deshechos = None, []
+    if nota:
+        entrada = f"{nota}\n\n{entrada}"
+
+    def devolver_nota() -> None:
+        if nota and estado.nota_pendiente is None:
+            estado.nota_pendiente, estado._deshechos = nota, deshechos
+
+    estado.cambios.nuevo_turno()
     try:
         resultado, cancelado = await ejecutar_cancelable(
             estado.conversacion.turno(proveedor, estado.modelo, entrada, pintor, estado.opciones())
@@ -1412,8 +1644,11 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
         estado.ultimo_uso = None
         estado.persistir()  # el historial ya está reparado por Conversacion.turno
         mostrar_error(c, estado.redactor, f"Fallo inesperado ({type(e).__name__}): {e}. La sesión sigue abierta.")
+        devolver_nota()
         return None
     pintor.cerrar()
+    if cancelado or resultado is None or not resultado.ok:
+        devolver_nota()
     # El historial ya está reparado (también si se canceló): se guarda tal cual (F4 §2.2).
     estado.ultimo_uso = resultado.uso if resultado is not None and not cancelado else None
     estado.persistir()
@@ -1427,6 +1662,80 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
         c.print(f"[dim]tokens: entrada {resultado.uso.entrada} · salida {resultado.uso.salida}[/]")
     avisar_contexto(estado)
     return resultado
+
+
+# --- F10: bucle de pruebas ---------------------------------------------------------------------------
+
+
+async def correr_pruebas(
+    estado: Estado, recortar: Callable[[str], str] = truncar_extremos
+) -> ResultadoEjecucion | None:
+    """Ejecuta el comando de pruebas con la política (§2.6). None si no hay comando, no se puede o se canceló."""
+    c = estado.consola
+    activo = estado.comando_pruebas()
+    if activo is None:
+        propuesto = " (hay uno propuesto: revísalo y acéptalo con /pruebas aceptar)" if estado.pruebas_archivo else ""
+        c.print(
+            f"[yellow]No hay comando de pruebas activo{escape(propuesto)}.[/] "
+            "Define .panzuda/pruebas.toml o usa /pruebas comando <cmd>."
+        )
+        return None
+    if estado.registro_activo().obtener("ejecutar_comando") is None:
+        c.print("[yellow]El modo solo_lectura no ejecuta comandos; cambia el modo con /permisos.[/]")
+        return None
+    comando_, timeout, _origen = activo
+    pintor = Pintor(c, estado.redactor)
+    coro = estado.conversacion.ejecutar_herramienta(
+        "ejecutar_comando", {"comando": comando_, "timeout_s": timeout}, estado.opciones(), pintor, recortar
+    )
+    r, cancelado = await ejecutar_cancelable(coro)
+    pintor.cerrar()
+    if cancelado or r is None:
+        c.print("[yellow]Pruebas canceladas.[/]")
+        return None
+    return r
+
+
+def mensaje_fallo(ronda: int, total: int, comando_: str, contenido: str) -> str:
+    return (
+        f"Las pruebas del proyecto fallan tras tus cambios (`{comando_}`, ronda {ronda} de {total}):\n\n"
+        f"{contenido}\n\nCorrige el código para que pasen. No modifiques, debilites ni saltes las pruebas."
+    )
+
+
+async def bucle_pruebas(estado: Estado) -> None:
+    """Ejecuta las pruebas y, si fallan, pide la corrección al modelo, hasta N correcciones (§2.6)."""
+    c = estado.consola
+    total, ronda = estado.pruebas_auto, 0
+    while True:
+        r = await correr_pruebas(estado)
+        if r is None:
+            c.print("[yellow]Bucle de pruebas parado.[/]")
+            return
+        if not r.ejecutada:
+            c.print("[yellow]Bucle de pruebas parado: las pruebas no se ejecutaron.[/]")
+            return
+        if r.codigo == 0:
+            c.print("[green]✓ Las pruebas pasan.[/]")
+            return
+        if r.codigo is None:
+            primera = r.contenido.splitlines()[0] if r.contenido else ""
+            c.print(f"[yellow]No se pudieron ejecutar las pruebas:[/] {_seguro(estado.redactor, primera)}")
+            return
+        if ronda == total:
+            c.print(f"[yellow]Las pruebas siguen fallando tras {total} rondas.[/] Revisa el último fallo.")
+            return
+        ronda += 1
+        c.print(f"[yellow]Las pruebas fallan (código {r.codigo}); ronda de corrección {ronda} de {total}.[/]")
+        comando_ = estado.comando_pruebas()
+        texto_cmd = estado.redactor(comando_[0]) if comando_ else ""
+        resultado = await _turno(estado, mensaje_fallo(ronda, total, texto_cmd, r.contenido))
+        if resultado is None or not resultado.ok:
+            c.print("[yellow]Bucle de pruebas parado: el turno de corrección no terminó bien.[/]")
+            return
+        if not estado.cambios.hubo_cambios_en_turno():
+            c.print("[yellow]Bucle de pruebas parado: el modelo no cambió ningún archivo.[/]")
+            return
 
 
 def avisar_contexto(estado: Estado) -> None:

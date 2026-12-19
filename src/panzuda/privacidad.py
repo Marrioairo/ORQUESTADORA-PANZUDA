@@ -214,24 +214,35 @@ def _lstat(ruta: Path) -> os.stat_result | None:
         raise ErrorConfig(f"{ruta!r}: ruta no válida ({e}).") from None
 
 
-def cargar_nivel_proyecto(raiz: Path) -> str | None:
-    """Nivel de ``.panzuda/privacidad.toml``. ``None`` si no existe. Falla cerrado con ErrorConfig."""
+def leer_toml_proyecto(raiz: Path, nombre: str, que: str) -> dict[str, object] | None:
+    """Lee ``.panzuda/<nombre>``: ``None`` si no existe; ErrorConfig si no se puede leer con seguridad.
+
+    No valida las claves: eso lo hace cada llamador (F10 §2.4, m10). ``que`` describe el archivo en los errores.
+    """
     directorio = raiz / ARCHIVO_PROYECTO.parent
     info = _lstat(directorio)
     if info is None:
         return None
     if not stat.S_ISDIR(info.st_mode):
-        raise ErrorConfig(f"{directorio} no es un directorio: no se puede leer el nivel de privacidad del proyecto.")
-    ruta = raiz / ARCHIVO_PROYECTO
+        raise ErrorConfig(f"{directorio} no es un directorio: no se puede leer {que} del proyecto.")
+    ruta = directorio / nombre
     info = _lstat(ruta)
     if info is None:
         return None
     if not stat.S_ISREG(info.st_mode):
         raise ErrorConfig(f"{ruta} debe ser un archivo regular (no un enlace ni un directorio).")
     try:
-        datos = tomllib.loads(ruta.read_text(encoding="utf-8"))
+        return tomllib.loads(ruta.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
         raise ErrorConfig(f"{ruta}: no se puede leer ({e}).") from None
+
+
+def cargar_nivel_proyecto(raiz: Path) -> str | None:
+    """Nivel de ``.panzuda/privacidad.toml``. ``None`` si no existe. Falla cerrado con ErrorConfig."""
+    datos = leer_toml_proyecto(raiz, ARCHIVO_PROYECTO.name, "el nivel de privacidad")
+    if datos is None:
+        return None
+    ruta = raiz / ARCHIVO_PROYECTO
     if set(datos) != {"nivel"}:
         raise ErrorConfig(f"{ruta}: debe tener solo la clave 'nivel'.")
     return _validar(datos["nivel"], str(ruta))

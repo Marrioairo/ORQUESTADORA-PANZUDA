@@ -1,0 +1,207 @@
+"""Registro de cambios de editar y escribir_archivo, y /deshacer (F10 §2.1, §2.2)."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from panzuda.herramientas.rutas import Confinamiento, FueraDelDirectorio
+
+MAX_TURNOS = 50
+MAX_BYTES = 100 * 1024 * 1024
+
+
+def huella(datos: bytes) -> str:
+    return hashlib.sha256(datos).hexdigest()
+
+
+@dataclass
+class CambioArchivo:
+    rel: str  # ruta relativa a la raíz, para mostrar
+    clave: str  # normcase(rel): en Windows, A.py y a.py son el mismo archivo
+    original: bytes | None  # bytes antes del primer cambio del turno; None = no existía
+    final: str | None = None  # sha256 de lo escrito en el último confirmar; None = aún ninguno
+    en_curso: int = 0  # marcas vivas
+
+
+@dataclass
+class _Turno:
+    entradas: dict[str, CambioArchivo] = field(default_factory=dict)  # por clave, en orden de primer cambio
+
+    def con_cambios(self) -> list[CambioArchivo]:
+        return [c for c in self.entradas.values() if c.final is not None]
+
+    def vivas(self) -> bool:
+        return any(c.en_curso > 0 for c in self.entradas.values())
+
+    def bytes_guardados(self) -> int:
+        return sum(len(c.original or b"") for c in self.entradas.values())
+
+
+@dataclass(frozen=True)
+class Marca:
+    turno: _Turno
+    clave: str
+    creada: bool
+
+
+@dataclass
+class InformeDeshacer:
+    restaurados: list[str] = field(default_factory=list)
+    saltados: list[tuple[str, str]] = field(default_factory=list)  # (ruta, motivo)
+    aviso: str | None = None
+
+
+class RegistroCambios:
+    def __init__(
+        self,
+        normcase: Callable[[str], str] = os.path.normcase,
+        max_turnos: int = MAX_TURNOS,
+        max_bytes: int = MAX_BYTES,
+    ) -> None:
+        self._normcase = normcase
+        self._max_turnos = max_turnos
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+        self._pila: list[_Turno] = []  # turnos con alguna entrada (confirmada o en curso), del más antiguo al actual
+        self._actual = _Turno()
+
+    # --- turnos ---------------------------------------------------------------------------
+
+    def nuevo_turno(self) -> None:
+        with self._lock:
+            self._actual = _Turno()
+
+    def vaciar(self) -> None:
+        with self._lock:
+            self._pila = []
+            self._actual = _Turno()
+
+    # --- escrituras ----------------------------------------------------------------------
+
+    def antes_de_escribir(self, rel: str, actual: bytes | None) -> Marca:
+        clave = self._normcase(rel)
+        with self._lock:
+            turno = self._actual
+            entrada = turno.entradas.get(clave)
+            creada = entrada is None
+            if entrada is None:
+                entrada = turno.entradas[clave] = CambioArchivo(rel, clave, actual)
+                if turno not in self._pila:
+                    self._pila.append(turno)
+            entrada.en_curso += 1
+            return Marca(turno, clave, creada)
+
+    def confirmar(self, marca: Marca, escritos: bytes) -> None:
+        with self._lock:
+            entrada = marca.turno.entradas[marca.clave]
+            entrada.final = huella(escritos)
+            entrada.en_curso -= 1
+            self._recortar()
+
+    def anular(self, marca: Marca) -> None:
+        """La escritura falló o no cambió nada: el archivo no cambió, así que ``final`` sigue valiendo (M5)."""
+        with self._lock:
+            turno = marca.turno
+            entrada = turno.entradas[marca.clave]
+            entrada.en_curso -= 1
+            if entrada.en_curso == 0 and entrada.final is None:
+                del turno.entradas[marca.clave]
+                if not turno.entradas and turno in self._pila:
+                    self._pila.remove(turno)
+
+    def _recortar(self) -> None:
+        """Límites (§2.1): nunca se descarta el turno actual ni uno con marcas vivas."""
+
+        def descartable() -> list[_Turno]:
+            return [t for t in self._pila if t is not self._actual and not t.vivas()]
+
+        while len(self._pila) > self._max_turnos and descartable():
+            self._pila.remove(descartable()[0])
+        while sum(t.bytes_guardados() for t in self._pila) > self._max_bytes and descartable():
+            self._pila.remove(descartable()[0])
+
+    # --- consultas -----------------------------------------------------------------------
+
+    def hubo_cambios_en_turno(self) -> bool:
+        with self._lock:
+            return bool(self._actual.con_cambios())
+
+    def _ultimo_turno(self) -> _Turno | None:
+        for turno in reversed(self._pila):
+            if turno.con_cambios():
+                return turno
+        return None
+
+    def ultimo(self) -> list[CambioArchivo] | None:
+        with self._lock:
+            turno = self._ultimo_turno()
+            return [_copia(c) for c in turno.con_cambios()] if turno else None
+
+    def sesion(self) -> list[CambioArchivo]:
+        """Por archivo: el original más antiguo y el final más reciente."""
+        with self._lock:
+            union: dict[str, CambioArchivo] = {}
+            for turno in self._pila:
+                for c in turno.con_cambios():
+                    if c.clave in union:
+                        union[c.clave].final = c.final
+                    else:
+                        union[c.clave] = _copia(c)
+            return list(union.values())
+
+    # --- /deshacer -------------------------------------------------------------------------
+
+    def deshacer(self, confinamiento: Confinamiento) -> InformeDeshacer:
+        from panzuda.herramientas import escritura
+
+        with self._lock:
+            turno = self._ultimo_turno()
+            if turno is None:
+                return InformeDeshacer(aviso="no hay nada que deshacer.")
+            if any(t.vivas() for t in self._pila):  # también un turno posterior aún sin confirmar
+                return InformeDeshacer(aviso="hay escrituras en curso de ese turno; espera un momento y repite.")
+            self._pila.remove(turno)
+            cambios = list(reversed(turno.con_cambios()))
+        informe = InformeDeshacer()
+        for c in cambios:
+            motivo = self._restaurar(c, confinamiento, escritura)
+            if motivo:
+                informe.saltados.append((c.rel, motivo))
+            else:
+                informe.restaurados.append(c.rel)
+        informe.restaurados.reverse()
+        informe.saltados.reverse()
+        return informe
+
+    def _restaurar(self, c: CambioArchivo, confinamiento: Confinamiento, escritura) -> str | None:  # type: ignore[no-untyped-def]
+        """Restaura un archivo; devuelve el motivo si se salta (§2.2)."""
+        try:
+            real = confinamiento.resolver(c.rel)
+        except FueraDelDirectorio:
+            return "la ruta ahora sale del directorio de trabajo"
+        if self._normcase(confinamiento.relativa(real)) != c.clave:
+            return "la ruta ahora apunta a otro archivo (enlace)"
+        try:
+            actual = real.read_bytes()
+        except FileNotFoundError:
+            return "ya no existe: se cambió después"
+        except OSError as e:
+            return f"no se puede leer ({e.strerror or e})"
+        if huella(actual) != c.final:
+            return "se cambió después de panzuda"
+        try:
+            if c.original is None:
+                os.remove(real)
+            else:
+                escritura.escribir_bytes_atomico(real, c.original)
+        except OSError as e:
+            return f"no se pudo restaurar ({e.strerror or e})"
+        return None
+
+
+def _copia(c: CambioArchivo) -> CambioArchivo:
+    return CambioArchivo(c.rel, c.clave, c.original, c.final, c.en_curso)
