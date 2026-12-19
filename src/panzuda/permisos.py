@@ -5,14 +5,21 @@ from __future__ import annotations
 import json
 import re
 import tomllib
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from enum import Enum
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from panzuda.alcance import MAX_OBJETIVOS, Alcance, forma_normalizada, menciona_programa_red
 from panzuda.config import MODOS_PERMISOS
 from panzuda.herramientas import Herramienta
+
+if TYPE_CHECKING:
+    from panzuda.evidencias import Evidencias
+
 from panzuda.herramientas.rutas import ES_WINDOWS, Confinamiento, FueraDelDirectorio, coincide_ruta, es_sensible
 
 CATEGORIAS = ("lectura", "escritura", "ejecucion")
@@ -218,6 +225,10 @@ class Politica:
         self.reglas = reglas or Reglas()
         self._por_defecto = parsear_reglas(DENEGAR_POR_DEFECTO)
         self._sesion: set[tuple[str, str]] = set()
+        # Alcance de las pruebas de seguridad y su registro de evidencias (F8 §2.6). Los fija el REPL o -p.
+        self.alcance: Alcance | None = None
+        self.evidencias: Evidencias | None = None
+        self.reloj: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     # --- Consulta ----------------------------------------------------------------
 
@@ -231,6 +242,9 @@ class Politica:
         rutas, fuera = self._rutas(herramienta, args)
         if fuera and categoria != "lectura":
             return Decision.DENEGAR, fuera
+        motivo_red = self.revisar_red(herramienta, args)
+        if motivo_red:
+            return Decision.DENEGAR, motivo_red
         comando = herramienta.comando(args)
 
         motivo = self._denegado(herramienta, rutas, comando, herramienta.objetivo(args))
@@ -256,6 +270,46 @@ class Politica:
         if self.objetivo_sesion(herramienta, args) in self._sesion:
             return Decision.PERMITIR, ""
         return _TABLA[self.modo][categoria], ""
+
+    def revisar_red(self, herramienta: Herramienta, args: dict[str, Any]) -> str | None:
+        """Control del alcance (F8 §2.6): motivo de la denegación, o None. Va antes que cualquier regla."""
+        if herramienta.objetivos_red is None:
+            if herramienta.nombre == "ejecutar_comando" and herramienta.origen == "integrada":
+                programa = menciona_programa_red(herramienta.comando(args) or "")
+                if programa:
+                    return (
+                        f"'{programa}': las herramientas de seguridad de red solo se lanzan como herramientas "
+                        "declaradas con red = true, para poder comprobar el alcance"
+                    )
+            return None
+        if self.alcance is None:
+            return "no hay alcance cargado (usa --alcance o /alcance cargar)"
+        motivo = self.alcance.motivo_ventana(self.reloj())
+        if motivo:
+            return motivo
+        try:
+            objetivos = herramienta.objetivos_red(args)
+        except Exception as e:  # noqa: BLE001 - cualquier fallo al extraer los objetivos deniega (F8 §2.2)
+            return str(e) or f"no se pudieron determinar los objetivos ({type(e).__name__})"
+        if not objetivos:
+            return "no se pudo determinar el objetivo de red de esta llamada"
+        if len(objetivos) > MAX_OBJETIVOS:
+            return f"demasiados objetivos en una llamada (máximo {MAX_OBJETIVOS})"
+        for objetivo in objetivos:
+            motivo = self.alcance.comprobar(objetivo)
+            if motivo:
+                return motivo
+        return None
+
+    def objetivos_de(self, herramienta: Herramienta, args: dict[str, Any]) -> list[str]:
+        """Objetivos para la evidencia, sin lanzar nunca."""
+        if herramienta.objetivos_red is None:
+            return []
+        try:
+            objetivos = herramienta.objetivos_red(args)[:MAX_OBJETIVOS]
+        except Exception:  # noqa: BLE001
+            return []
+        return list(dict.fromkeys(forma_normalizada(o) for o in objetivos))
 
     def objetivo_sesion(self, herramienta: Herramienta, args: dict[str, Any]) -> tuple[str, str] | None:
         """Clave exacta para la opción 't' (este comando o esta ruta), o None si no se admite."""

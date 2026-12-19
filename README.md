@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F5.6: cliente MCP (Burp Suite incluido).** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda.
+**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada.
 
 | Fase | Contenido |
 |---|---|
@@ -24,6 +24,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F5 | Orquestador de sub-agentes (planificador, trabajador y revisor Goldfish) |
 | F5.5 | Agentes externos por CLI y herramientas CLI declarativas |
 | F5.6 | Cliente MCP por stdio (Burp Suite vía el proxy stdio de PortSwigger) |
+| F8 | Alcance obligatorio para las herramientas de red y registro de evidencias |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -89,7 +90,7 @@ Reglas de seguridad:
   - `denegar = ["agente_externo(recon)"]` prohíbe ese agente y `permitir = ["agente_externo(recon)"]` lo deja sin preguntar. `delegar(recon)` en `denegar` también lo bloquea.
   - Una regla con el nombre de una herramienta CLI, como `escaneo_puertos(*)`, se compara con el comando completo.
 - **Claves:** los programas no reciben las claves de panzuda. Si un agente necesita la suya, ponla en una variable de entorno y nómbrala en `entorno_pasar = ["RECON_API_KEY"]`. Nunca la pongas en `externo` ni en `comando`. Los valores que se pasan se ocultan en la consola y en las sesiones.
-- **Uso responsable:** declarar una herramienta de seguridad (por ejemplo `nmap`) no autoriza a usarla contra cualquier sistema. Úsala solo contra sistemas que tengas permiso para probar; el alcance obligatorio llegará en F8.
+- **Uso responsable:** declarar una herramienta de seguridad (por ejemplo `nmap`) no autoriza a usarla contra cualquier sistema. Úsala solo contra sistemas que tengas permiso para probar, y declárala con `red = true` para que pase por el alcance (ver **Alcance y evidencias**).
 
 ### Servidores MCP (y Burp Suite)
 - **Qué es:** `[mcp.<servidor>]` declara un servidor MCP que panzuda lanza por **stdio** al arrancar. Sus herramientas aparecen como `<servidor>__<herramienta>` (por ejemplo `burp__send_http1_request`), con la etiqueta `(ejecucion, mcp)` en `/tools`. Solo se usan sus herramientas; los recursos, prompts y transportes HTTP llegarán más adelante.
@@ -99,7 +100,12 @@ Reglas de seguridad:
   [mcp.burp]
   comando = ["java", "-jar", "C:/Burp/mcp-proxy-all.jar", "--sse-url", "http://127.0.0.1:9876"]
   excluir = ["set_*"]        # oculta, por si acaso, las que cambian la configuración
+  red = ["send_http*", "create_repeater_tab", "send_to_intruder"]   # pasan por el alcance (F8)
+  objetivos = ["targetHostname", "url", "host"]                       # claves que son objetivos
+  cuerpo = ["content", "requestBody", "headers"]   # peticiones HTTP: solo cuentan Host y el destino, no las URL del cuerpo
   ```
+
+  Los nombres de herramientas y de claves de este ejemplo no se han comprobado con la extensión real: míralos con `/mcp` y ajústalos.
 
   Burp debe estar abierto con la extensión activa antes de arrancar panzuda; si no, queda un aviso y se reintenta con `/mcp conectar burp`. Con la JVM de Windows, si ves caracteres raros, añade `"-Dstdout.encoding=UTF-8"` tras `java` (no comprobado con el proxy real). Deja desactivadas en la extensión las herramientas que editan la configuración de Burp.
 - **Programa y directorio:** el programa se resuelve como en las herramientas CLI (nunca dentro del proyecto, ni a través de un enlace como `.venv/bin/python` del proyecto). Ningún argumento puede apuntar al proyecto. El servidor arranca en `directorio`, si lo das (ruta absoluta), o en el directorio del programa, **nunca en el proyecto**: así un repositorio no puede cambiar lo que hace `npx`, `uv` o `python -m`. Tampoco hereda del `PATH` los directorios del proyecto (por ejemplo, un `.venv` activado) ni `VIRTUAL_ENV`, `PYTHONPATH` o `NODE_PATH` que apunten a él. Si el servidor necesita el proyecto, pásaselo por argumento. Si arrancas panzuda en tu carpeta personal, los servidores no se conectan solos: usa `/mcp conectar <servidor>`.
@@ -108,6 +114,35 @@ Reglas de seguridad:
 - **Cuidado con `lectura`:** una herramienta en `lectura = [...]` no pregunta nunca, ni en `solo_lectura`. El historial del proxy de Burp contiene cookies, tokens y credenciales del sitio que pruebas: marcarlo como `lectura` lo envía al proveedor del modelo sin preguntarte.
 - **Contenido ajeno:** las descripciones, esquemas y resultados vienen del servidor. Se recortan, se limpian de caracteres de control y las descripciones llevan delante `[MCP <servidor>]`, pero pueden intentar darle instrucciones al modelo. Revisa lo que confirmas.
 - **Límites:** 100 herramientas por servidor y esquemas de hasta 16 KB; con más de 128 herramientas en total, algunos proveedores (OpenAI) fallan, así que filtra con `incluir`/`excluir`. En `-p` se conectan los servidores con `auto = true` y se cierran al terminar.
+
+### Alcance y evidencias (F8)
+- **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.
+
+  ```toml
+  nombre = "cliente-x"
+  autorizacion = "Contrato 2026-117, anexo B"
+  inicio = 2026-12-18T08:00:00Z      # con zona horaria; máximo 90 días
+  fin = 2027-01-15T20:00:00Z
+  incluir = ["10.20.0.0/24", "app.ejemplo.com", "*.api.ejemplo.com", "2001:db8:10::/64"]
+  excluir = ["10.20.0.1", "pagos.api.ejemplo.com"]   # excluir siempre gana
+  ```
+
+- **Cargarlo:** `panzuda --alcance RUTA`, `alcance = "RUTA"` en `config.toml` o `/alcance cargar RUTA`. El archivo debe estar **fuera del proyecto**. Cada carga muestra el resumen y su huella; si la huella cambió desde la última vez, el REPL pide confirmación y `-p` termina con el código 2. `/alcance` muestra el vigente y `/alcance quitar` lo descarga. Protege el archivo (solo lectura): el modelo podría modificarlo con `ejecutar_comando` entre dos arranques.
+- **Herramientas de red:**
+  - **CLI:** `red = true` y `objetivo = true` en los parámetros que son objetivos. Los demás parámetros de texto deben tener listas cerradas (`syn|connect`, `[0-9,-]{1,50}`): un patrón que admita un host o una IP se rechaza al cargar. Los elementos fijos del comando con forma de IP o de host (un resolver DNS, por ejemplo) van en `exentos`. Declarar `nmap`, `sqlmap` y similares sin `red = true` es un error.
+  - **MCP:** `red = [patrones de herramientas remotas]` y `objetivos = [claves de argumentos]`. En los demás argumentos se buscan URL, IP y cabeceras `Host:`, y cualquier objetivo fuera del alcance deniega la llamada. Con `cuerpo = [claves]`, en las claves que llevan peticiones HTTP enteras solo cuentan `Host:`/`:authority` y el destino de la línea de petición; las URL de terceros del cuerpo (`xmlns` de SOAP, `Referer`, enlaces) no deniegan la llamada. Vale también para cabeceras en forma de objeto (`headers` de `send_http2_request`): ahí solo cuentan `host`, `authority` y `:authority`. Los nombres de `cuerpo` distinguen mayúsculas y se aplican también a claves anidadas. Un servidor sin `red` se marca como "sin marca de red" en `/mcp` y `/alcance`: sus herramientas no pasan por el alcance.
+  - `/tools` marca con `[red]` las herramientas de red.
+- **Evidencias:** cada llamada de red deja en `dir_datos()/evidencias/<alcance>/` una línea JSONL **antes** de ejecutarse (`autorizada`, o `denegada_*` con el motivo) y otra al terminar (`resultado`, con el hash de la salida), también si se cancela. Si la línea previa no se puede escribir, la herramienta no se ejecuta. Las líneas forman una cadena de hashes; `/evidencias` la verifica.
+- **Límites (léelos):**
+  - El alcance controla **las herramientas de panzuda**, no la red: `ejecutar_comando` con `curl` o un script, o un agente externo, pueden conectarse a cualquier sitio. Se bloquean los programas de red obvios en `ejecutar_comando`, y el modo `preguntar` te enseña cada comando. Para un control duro, usa aislamiento de red.
+  - Se comprueba lo que se **pide**, no lo que la herramienta descubre: crawlers, enumeradores de subdominios o redirecciones (`-L`) pueden ir más allá. Decláralas sin seguir enlaces.
+  - No se resuelve DNS: que los nombres autorizados sean del cliente es cosa del documento de autorización.
+  - La ventana se comprueba al empezar cada llamada, no durante ella.
+  - La cadena detecta ediciones parciales del archivo actual, no una reescritura completa de la cadena.
+  - En una CLI de red, si un elemento empieza por `-`, su nombre de opción (lo que va antes de `=`) no puede llevar letras que vengan de un parámetro, salvo que ese parámetro sea una lista de literales (`sS|sT`). Así no se cuelan `-iL`, `-iR`, `--config` ni `-K`. Se comprueba en cada llamada. Un objetivo no admite `guion = true`. Ningún valor puede llegar vacío, con caracteres que no sean ASCII ni con más de 4096 caracteres. Si un parámetro puede acabar usándose como host (`dc01`), márcalo como objetivo. Para un valor con letras detrás de una opción fija, usa elementos separados: `"-oA", "/tmp/{nombre}"`.
+  - Un parámetro con `guion = true` en una CLI de red solo admite una lista de literales (`-sS|-sT`). No pongas en ella opciones que lean objetivos de otro sitio, como `-iL` o `-iR`: el alcance no los vería.
+  - En MCP se deniegan, por prudencia: un destino raro en la línea de petición (`GET ?a=1 HTTP/1.1`); una línea del cuerpo con una palabra en mayúsculas y una URL fuera del alcance (`API https://…`); una URL sin ruta seguida de una comilla y `@` (`http://a.com'@b.com`, también tras un enlace HTML con `">usuario@`); y las versiones de cuatro grupos en texto libre (`X-Version: 2.4.1.0`). Si las cabeceras llegan como lista de pares en una clave `cuerpo`, su `Host` no se extrae: con Burp la conexión va a `targetHostname`.
+  - Falsos positivos aceptados: en una CLI de red, un valor como `salida.txt` o `0.5` en un parámetro que no es objetivo se deniega.
 
 ## Uso
 ```
@@ -132,6 +167,8 @@ Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo q
 | `/sesion` | Sesión actual. `/sesion lista`, `/sesion nueva`, `/sesion reanudar <id>`, `/sesion borrar <id>`. |
 | `/contexto` | Tokens usados frente al `contexto` del perfil, instrucciones cargadas, uso y coste estimado. `/contexto recargar` relee `AGENTS.md`. |
 | `/agentes` | Roles de sub-agente: modelo, herramientas y límite de pasos. |
+| `/alcance` | Alcance vigente. `/alcance cargar RUTA`, `/alcance quitar`. |
+| `/evidencias` | Registro de evidencias de esta carga del alcance y verificación de su cadena. |
 | `/compactar [N]` | Resume los turnos antiguos con el modelo activo y conserva los últimos N (2 por defecto). Avisa al 80 % del contexto. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
 

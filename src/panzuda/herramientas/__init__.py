@@ -49,6 +49,9 @@ class Herramienta:
     origen: str = "integrada"
     # Servidor MCP del que viene (F5.6 §2.4): las reglas pueden nombrarlo como sujeto.
     grupo: str | None = None
+    # Herramienta de red (F8 §2.2): devuelve los objetivos de la llamada, o lanza si no se pueden determinar.
+    # None: no es de red. La política los compara con el alcance antes de cualquier otra regla.
+    objetivos_red: Callable[[dict[str, Any]], list[str]] | None = None
 
     def esquema(self) -> dict[str, Any]:
         return {"nombre": self.nombre, "descripcion": self.descripcion, "parametros": self.parametros}

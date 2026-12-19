@@ -2,6 +2,24 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.10.0] - 2026-12-18 · F8: alcance obligatorio y evidencias
+
+### Añadido
+- **Alcance autorizado** (`--alcance`, `alcance = "RUTA"`, `/alcance cargar|quitar`): nombre, autorización, ventana de hasta 90 días, `incluir` y `excluir` (IP, CIDR, nombres y `*.dominio`). El archivo se lee una vez, desde fuera del proyecto, y su huella se recuerda: si cambia, el REPL pide confirmación y `-p` termina con el código 2.
+- **Herramientas de red:** `red = true` y `objetivo = true` en las herramientas CLI (con `exentos` para elementos fijos); `red`, `objetivos` y `cuerpo` (peticiones HTTP enteras) en los servidores MCP. `/tools` las marca con `[red]`; `/mcp` y `/alcance` avisan de los servidores sin marca de red.
+- **Evidencias** en `dir_datos()/evidencias/<alcance>/`: JSONL con cadena de hashes, una línea antes de cada llamada de red (`autorizada` o `denegada_*`) y otra al terminar (`resultado`, con el hash de la salida, también si se cancela). `/evidencias` verifica la cadena.
+
+### Seguridad
+- Ninguna herramienta de red se ejecuta sin alcance, fuera de la ventana o con un objetivo fuera de `incluir`, en `excluir` o no reconocible, en ningún modo de permisos, con reglas `permitir` ni con `t`. La comprobación se repite justo antes de ejecutar.
+- Si la evidencia previa no se puede escribir, la herramienta no se ejecuta.
+- Se rechazan las formas de IPv4 no canónicas (`0x08080808`, `10.1`, decimales), los prefijos de traducción IPv6 y las redes que se solapan con una exclusión.
+- En las CLI de red, los parámetros que no son objetivo deben tener listas cerradas (se comprueban con sondas al cargar) y además se revisan en ejecución.
+- En una CLI de red, un parámetro con `guion = true` que no es objetivo solo admite una lista de literales, para que no se cuele `-iL archivo`.
+- En una CLI de red, el nombre de una opción (`-…` antes de `=`) no puede llevar letras que vengan de un parámetro, salvo que sea una lista de literales. Se comprueba en cada llamada, y así no se cuelan `-iL`, `-iR`, `--config` ni `-K`. Un objetivo no admite `guion = true`.
+- En una CLI de red, ningún valor de texto puede llegar vacío (desplazaría los argumentos) ni con caracteres que no sean ASCII, y ningún valor puede pasar de 4096 caracteres.
+- Los parámetros que no son objetivo tampoco pueden llevar `0` (0.0.0.0), nombres con `_` ni IPv6 con zona, y los enteros negativos se deniegan. En texto libre MCP, `Chrome/131.0.0.0` (User-Agent) ya no se toma por una IP.
+- `ejecutar_comando` no lanza programas de red conocidos (`nmap`, `sqlmap`, `nuclei`…), y un agente externo no puede ser uno de ellos.
+
 ## [0.9.0] - 2026-12-17 · F5.6: cliente MCP por stdio
 
 ### Añadido

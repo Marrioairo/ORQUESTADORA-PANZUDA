@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -53,7 +54,14 @@ class ResultadoHerramienta:
     resumen: str
 
 
-EventoTurno = Evento | EjecucionHerramienta | ResultadoHerramienta
+@dataclass
+class AvisoEvidencia:
+    """Evento de interfaz: no se pudo escribir una línea del registro de evidencias (F8 §2.6)."""
+
+    texto: str
+
+
+EventoTurno = Evento | EjecucionHerramienta | ResultadoHerramienta | AvisoEvidencia
 
 
 @dataclass
@@ -433,29 +441,92 @@ class Conversacion:
         if errores:
             return self._fallo(llamada, "Error: argumentos inválidos: " + "; ".join(errores), avisar), True
 
-        decision, motivo = opciones.politica.evaluar(herramienta, args)
+        politica = opciones.politica
+        es_red = herramienta.objetivos_red is not None
+
+        def registrar(tipo: str, motivo_: str) -> None:
+            """Denegación de una llamada de red con alcance cargado (F8 §2.6); un fallo no corta el turno."""
+            ev = politica.evidencias
+            if ev is None or politica.alcance is None:
+                return
+            try:
+                ev.denegada(tipo, herramienta.nombre, args, politica.objetivos_de(herramienta, args), motivo_)
+            except OSError as e:
+                avisar(AvisoEvidencia(f"no se pudo registrar la evidencia: {e.strerror or e}"))
+
+        motivo_red = politica.revisar_red(herramienta, args)
+        if motivo_red:
+            registrar("denegada_alcance" if es_red else "denegada_programa_red", motivo_red)
+            return self._fallo(llamada, f"Denegado: {motivo_red}.", avisar), False
+
+        decision, motivo = politica.evaluar(herramienta, args)
         if decision is Decision.PREGUNTAR:
             if opciones.confirmar is None:
+                if es_red:
+                    registrar("denegada_politica", f"requiere confirmación ({motivo}) y no hay a quién preguntar")
                 return self._fallo(
                     llamada, f"Denegado: requiere confirmación ({motivo}) y no hay a quién preguntar.", avisar
                 ), False
-            permitido, motivo_usuario = await opciones.confirmar(herramienta.nombre, args, motivo)
+            try:
+                permitido, motivo_usuario = await opciones.confirmar(herramienta.nombre, args, motivo)
+            except asyncio.CancelledError:
+                if es_red:
+                    registrar("denegada_confirmacion", "cancelada")
+                raise
             if not permitido:
+                if es_red:
+                    registrar("denegada_confirmacion", motivo_usuario or "denegada en la confirmación")
                 extra = f" Motivo: {motivo_usuario}" if motivo_usuario else ""
                 return self._fallo(llamada, f"Denegado por el usuario.{extra}", avisar), False
         elif decision is Decision.DENEGAR:
+            if es_red:
+                registrar("denegada_politica", motivo)
             return self._fallo(llamada, f"Denegado: {motivo}.", avisar), False
 
+        evidencias, n_autorizada = None, 0
+        if es_red:
+            # Sin await entre la segunda revisión y la línea autorizada (F8 §2.6, paso 3).
+            motivo_red = politica.revisar_red(herramienta, args)
+            if motivo_red:
+                registrar("denegada_alcance", motivo_red)
+                return self._fallo(llamada, f"Denegado: {motivo_red}.", avisar), False
+            evidencias = politica.evidencias
+            if evidencias is None:  # defensa: activar_alcance fija las dos cosas a la vez
+                return self._fallo(llamada, "Denegado: no hay registro de evidencias para el alcance.", avisar), False
+            try:
+                n_autorizada = evidencias.autorizada(herramienta.nombre, args, politica.objetivos_de(herramienta, args))
+            except OSError as e:
+                mensaje = f"Denegado: no se pudo registrar la evidencia ({e.strerror or e})."
+                return self._fallo(llamada, mensaje, avisar), False
+
         avisar(EjecucionHerramienta(herramienta.nombre, args))
+        inicio = time.monotonic()
+        salida, ok, cancelada = "", False, False
         try:
-            salida = await herramienta.ejecutar(args, replace(opciones.contexto, avisar=avisar))
-            ok = True
-        except ErrorHerramienta as e:
-            salida, ok = f"Error: {e}", False
-        except OSError as e:
-            salida, ok = f"Error de E/S en {herramienta.nombre}: {e.strerror or e}", False
-        except Exception as e:  # noqa: BLE001 - un fallo de herramienta no termina el turno (spec §4)
-            salida, ok = f"Error interno en {herramienta.nombre} ({type(e).__name__}): {e}", False
+            try:
+                salida = await herramienta.ejecutar(args, replace(opciones.contexto, avisar=avisar))
+                ok = True
+            except ErrorHerramienta as e:
+                salida, ok = f"Error: {e}", False
+            except OSError as e:
+                salida, ok = f"Error de E/S en {herramienta.nombre}: {e.strerror or e}", False
+            except Exception as e:  # noqa: BLE001 - un fallo de herramienta no termina el turno (spec §4)
+                salida, ok = f"Error interno en {herramienta.nombre} ({type(e).__name__}): {e}", False
+            except asyncio.CancelledError:
+                cancelada = True
+                raise
+        finally:
+            if evidencias is not None:
+                try:
+                    evidencias.resultado(
+                        n_autorizada,
+                        ok=ok,
+                        cancelada=cancelada,
+                        duracion_s=time.monotonic() - inicio,
+                        salida=None if cancelada else salida,
+                    )
+                except OSError as e:
+                    avisar(AvisoEvidencia(f"no se pudo registrar el resultado: {e.strerror or e}"))
         contenido = truncar(opciones.redactar(salida))
         avisar(ResultadoHerramienta(herramienta.nombre, ok, _resumen(contenido)))
         return contenido, False
