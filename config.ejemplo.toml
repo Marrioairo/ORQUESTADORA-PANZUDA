@@ -24,6 +24,9 @@ respaldo = ["claude:claude-opus-5-5", "*", "local:qwen2.5-coder:7b"]
 # Si fallan todos por límite o caída, se espera (10 s, 20 s, 40 s… hasta 300 s) y se reintenta,
 # como mucho este total en segundos (0 = no esperar). Ctrl+C cancela la espera.
 espera_respaldo_max_s = 1800
+# Sub-agentes (F5): modelos que el agente puede elegir al delegar. Sin esta lista, cada rol usa el
+# modelo de su [agentes.<rol>] o, si no tiene, el modelo activo.
+delegar_modelos = ["claude:claude-sonnet-5-5", "local:qwen2.5-coder:7b"]
 
 [proveedores.deepseek]
 tipo = "openai"
@@ -84,3 +87,19 @@ base_url = "http://127.0.0.1:8080/v1"
 herramientas = "json"
 uso_en_stream = false
 arranque = ["llama-server", "-m", "C:/modelos/Bonsai-8B-Q1_0.gguf", "--host", "127.0.0.1", "--port", "8080"]
+
+# Roles de sub-agente (F5). Hay tres predefinidos (planificador, trabajador, revisor); aquí se
+# ajustan o se crean otros. Claves: descripcion, prompt, herramientas (lectura/escritura/ejecucion),
+# modelo, max_pasos (1-100) y respaldo (un rol con modelo fijo no salta a otro salvo respaldo = true).
+# El modelo de un rol recibe lo que lee el sub-agente: un rol remoto envía allí archivos locales.
+# Lista los roles con /agentes. Un proyecto puede prohibir delegar con denegar = ["delegar(*)"].
+[agentes.revisor]
+modelo = "local:qwen2.5-coder:7b"   # revisión Goldfish con un modelo distinto y local
+
+[agentes.documentador]
+descripcion = "Redacta documentación en español a partir del código"
+prompt = "Eres un redactor técnico. Escribe documentación clara y breve en español."
+herramientas = ["lectura", "escritura"]
+modelo = "claude:claude-sonnet-5-5"
+max_pasos = 20
+respaldo = true

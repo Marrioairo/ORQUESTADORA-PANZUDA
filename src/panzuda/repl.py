@@ -40,13 +40,12 @@ from panzuda.conversacion import (
     Confirmador,
     Conversacion,
     EjecucionHerramienta,
-    EventoTurno,
     OpcionesAgente,
     ResultadoHerramienta,
     ResultadoTurno,
     sistema,
 )
-from panzuda.herramientas import Contexto, registro_completo
+from panzuda.herramientas import Contexto, Registro, registro_completo
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
@@ -54,6 +53,7 @@ from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
 from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
 from panzuda.seguridad import Redactor
 from panzuda.sesiones import DatosSesion, ErrorSesion, Sesion
+from panzuda.subagentes import Delegador, EventoSubagente, FinSubagente, InicioSubagente, roles
 
 T = TypeVar("T")
 
@@ -70,6 +70,7 @@ Comandos:
   /sesion                    sesión actual; /sesion lista | nueva | reanudar <id> | borrar <id>
   /contexto                  tokens, instrucciones del proyecto y uso; /contexto recargar
   /compactar [N]             resume los turnos antiguos y conserva los últimos N (por defecto 2)
+  /agentes                   roles de sub-agente para delegar: modelo, herramientas y pasos
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -139,6 +140,20 @@ class Estado:
         self.ultimo_uso: Uso | None = None
         self.instrucciones: Instrucciones | None = None
         self.recargar_instrucciones()
+        # F5: sub-agentes. Su uso se acumula aquí hasta el próximo persistir (§2.6).
+        self.uso_subagentes: dict[str, list[int]] = {}
+        self.delegador = Delegador(
+            config=config,
+            resolver=self._resolver_subagente,
+            registro_base=registro_completo(),  # sin delegar: los sub-agentes no delegan
+            politica=self.politica,
+            confirmar=lambda: self.confirmar,
+            redactar=self.redactor,
+            instrucciones=lambda: (self.instrucciones.nombre, self.instrucciones.texto) if self.instrucciones else None,
+            registrar_uso=self._uso_subagente,
+            etiqueta_activa=lambda: self.etiqueta,
+        )
+        self.registro.agregar(self.delegador.herramienta())
 
     def recargar_instrucciones(self) -> None:
         self.instrucciones, avisos = cargar_instrucciones(self.confinamiento, self.config.instrucciones_proyecto)
@@ -156,6 +171,7 @@ class Estado:
 
         Un fallo de disco o de bloqueo avisa una vez y deja de guardar; la sesión del REPL sigue (F4 §2.2).
         """
+        subagentes, self.uso_subagentes = self.uso_subagentes, {}  # se vacía siempre (F5 §2.6)
         if not self.guardar_sesion or self.guardado_roto:
             return
         conversacion = self.conversacion
@@ -173,6 +189,8 @@ class Estado:
                 conversacion.historial, (self.etiqueta, uso.entrada, uso.salida) if uso else None
             )
             conversacion.uso_pendiente = None
+            for etiqueta, (entrada, salida) in subagentes.items():
+                self.sesion.registrar_uso(etiqueta, entrada, salida)
         except (OSError, ErrorSesion, ValueError) as e:
             self.guardado_roto = True
             detalle = e.strerror if isinstance(e, OSError) and e.strerror else str(e)
@@ -284,6 +302,27 @@ class Estado:
             self.persistir()
         self._activar(*separar_modelo(etiqueta, self.config.perfiles))  # el principal no cambia (F4.6 §2.2)
 
+    def _resolver_subagente(
+        self, etiqueta: str, con_respaldo: bool, al_cambiar: Callable[[str], None]
+    ) -> tuple[Provider, str]:
+        """Proveedor de un sub-agente (F5 §2.3): directo, o una cadena NUEVA que no toca el principal."""
+        perfil, modelo = separar_modelo(etiqueta, self.config.perfiles)
+        if not (con_respaldo and self.config.respaldo):
+            return self.proveedor(perfil), modelo
+        cadena = ProveedorConRespaldo(
+            [self._eslabon(e) for e in self.config.cadena(etiqueta)],
+            espera_max_s=self.config.espera_respaldo_max_s,
+            dormir=lambda segundos: self.dormir(segundos),
+            reloj=lambda: self.reloj(),
+        )
+        cadena.al_cambiar = al_cambiar
+        return cadena, modelo
+
+    def _uso_subagente(self, etiqueta: str, uso: Uso) -> None:
+        acumulado = self.uso_subagentes.setdefault(etiqueta, [0, 0])
+        acumulado[0] += uso.entrada
+        acumulado[1] += uso.salida
+
     def contexto(self) -> Contexto:
         return Contexto(
             self.confinamiento,
@@ -292,9 +331,10 @@ class Estado:
         )
 
     def registro_activo(self):  # type: ignore[no-untyped-def]
-        """En solo_lectura el modelo ni siquiera ve las herramientas de escritura y ejecución."""
+        """En solo_lectura el modelo solo ve leer_archivo, listar y buscar: ni escritura, ni ejecución,
+        ni delegar (F5 §2.9: el modo más restrictivo no gasta tokens en otros modelos)."""
         if self.politica.modo == "solo_lectura":
-            return self.registro.filtrar(("lectura",))
+            return Registro([h for h in self.registro.filtrar(("lectura",)).todas() if h.nombre != "delegar"])
         return self.registro
 
     def preparar(self, nombre: str, argumentos: dict[str, object]) -> tuple[str, Callable[[], bool] | None]:
@@ -357,8 +397,10 @@ class Pintor:
         self._modo: str | None = None
         self._texto = mostrar_texto  # en -p el texto va a stdout al final y aquí solo el progreso
 
-    def __call__(self, evento: EventoTurno) -> None:
-        if isinstance(evento, EjecucionHerramienta):
+    def __call__(self, evento: object) -> None:
+        if isinstance(evento, InicioSubagente | EventoSubagente | FinSubagente):
+            self._subagente(evento)
+        elif isinstance(evento, EjecucionHerramienta):
             self._cambiar(None)
             nombre, args = _seguro(self._r, evento.nombre), _seguro(self._r, _args_cortos(evento.argumentos))
             self._c.print(f"[cyan]→ {nombre}[/]({args})", emoji=False)
@@ -389,6 +431,31 @@ class Pintor:
         elif isinstance(evento, TextoDelta):
             self._cambiar("texto")
             self._c.print(_seguro(self._r, evento.texto), end="", highlight=False, soft_wrap=True, emoji=False)
+
+    def _subagente(self, evento: InicioSubagente | EventoSubagente | FinSubagente) -> None:
+        """Progreso de un sub-agente con su prefijo; su texto en streaming no se pinta (F5 §2.7)."""
+        prefijo = f"  [{evento.rol}]"
+        if isinstance(evento, InicioSubagente):
+            linea = f"{prefijo} empieza con {evento.etiqueta}"
+        elif isinstance(evento, FinSubagente):
+            estado = "terminó" if evento.ok else "falló"
+            tokens = f" · tokens {evento.uso.entrada}/{evento.uso.salida}" if evento.uso else ""
+            linea = f"{prefijo} {estado} ({evento.etiqueta}, {evento.pasos} pasos{tokens})"
+        else:
+            interno = evento.evento
+            if isinstance(interno, EjecucionHerramienta):
+                linea = f"{prefijo} → {interno.nombre}({_args_cortos(interno.argumentos)})"
+            elif isinstance(interno, ResultadoHerramienta):
+                linea = f"{prefijo}   {'✓' if interno.ok else '✗'} {interno.resumen}"
+            elif isinstance(interno, CambioProveedor):
+                e = interno.error
+                linea = f"{prefijo} aviso: {interno.desde} falló ({e.tipo}: {e.mensaje}); sigo con {interno.hacia}."
+            elif isinstance(interno, EsperaProveedor):
+                linea = f"{prefijo} aviso: fallaron todos; reintento {interno.intento} en {interno.segundos:g} s."
+            else:
+                return
+        self._cambiar(None)
+        self._c.print(f"[dim]{_seguro(self._r, linea)}[/]", emoji=False, highlight=False)
 
     def _cambiar(self, modo: str | None) -> None:
         if self._modo is not None and self._modo != modo:
@@ -507,6 +574,8 @@ async def comando(estado: Estado, linea: str) -> bool:
             _cmd_contexto(estado, args)
         elif nombre == "/compactar":
             await _cmd_compactar(estado, args)
+        elif nombre == "/agentes":
+            _cmd_agentes(estado)
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
@@ -556,6 +625,27 @@ def _cmd_tools(estado: Estado) -> None:
     )
     for h in estado.registro_activo().todas():
         c.print(f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria})[/] {escape(h.descripcion)}")
+
+
+def _cmd_agentes(estado: Estado) -> None:
+    c = estado.consola
+    c.print(escape("Roles para delegar (se cambian en [agentes.<rol>] de config.toml):"))
+    for rol in roles(estado.config).values():
+        modelo = rol.modelo or f"{estado.etiqueta} (el activo)"
+        herramientas = ", ".join(rol.categorias) or "sin herramientas"
+        con_respaldo = rol.respaldo if rol.respaldo is not None else rol.modelo is None
+        respaldo = "con respaldo" if con_respaldo and estado.config.respaldo else "sin respaldo"
+        c.print(
+            escape(
+                f"  {rol.nombre}: {modelo} ({respaldo}) · {herramientas} · máx. {rol.max_pasos} pasos"
+                f" — {rol.descripcion}"
+            )
+        )
+    c.print(
+        escape("El modelo de cada rol recibe lo que lee el sub-agente: si es remoto, esos archivos salen del equipo.")
+    )
+    if estado.config.delegar_modelos:
+        c.print(escape(f"Modelos que el agente puede elegir: {', '.join(estado.config.delegar_modelos)}"))
 
 
 def _cmd_sesion(estado: Estado, args: list[str]) -> None:

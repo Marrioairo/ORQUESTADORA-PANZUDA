@@ -9,12 +9,14 @@ La configuración vive FUERA del repositorio:
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from panzuda.seguridad import es_loopback, host_de, is_secure_endpoint
@@ -118,6 +120,10 @@ class Config:
     respaldo: list[str] = field(default_factory=list)
     # Tope de tiempo real esperando cuando fallan todos los de la cadena; 0 = sin espera (F4.6 §2.3).
     espera_respaldo_max_s: int = 1800
+    # Roles de sub-agente del usuario, ya validados: {rol: {clave: valor}} (F5 §2.8).
+    agentes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Modelos que el agente puede pedir con el argumento ``modelo`` de delegar (F5 §2.2).
+    delegar_modelos: list[str] = field(default_factory=list)
 
     def cadena(self, principal: str) -> list[str]:
         """El principal y después ``respaldo`` con ``"*"`` expandido, sin duplicados (F4.6 §2.2)."""
@@ -300,6 +306,8 @@ def cargar(ruta: Path | None = None) -> Config:
         "instrucciones_proyecto",
         "respaldo",
         "espera_respaldo_max_s",
+        "agentes",
+        "delegar_modelos",
     }
     desconocidas = set(datos) - conocidas
     if desconocidas:
@@ -314,7 +322,7 @@ def cargar(ruta: Path | None = None) -> Config:
         raise ErrorConfig(f"{ruta}: permisos debe ser uno de {MODOS_PERMISOS}.")
 
     listas: dict[str, list[str]] = {}
-    for clave in ("permitir", "denegar", "entorno_excluir", "instrucciones_proyecto", "respaldo"):
+    for clave in ("permitir", "denegar", "entorno_excluir", "instrucciones_proyecto", "respaldo", "delegar_modelos"):
         valor = datos.get(clave, [])
         if not isinstance(valor, list) or not all(isinstance(x, str) and x.strip() for x in valor):
             raise ErrorConfig(f"{ruta}: '{clave}' debe ser una lista de textos no vacíos.")
@@ -353,6 +361,13 @@ def cargar(ruta: Path | None = None) -> Config:
     if isinstance(espera, bool) or not isinstance(espera, int) or espera < 0:
         raise ErrorConfig(f"{ruta}: 'espera_respaldo_max_s' debe ser un entero ≥ 0 (segundos).")
     config.espera_respaldo_max_s = espera
+    for entrada in listas["delegar_modelos"]:
+        try:
+            separar_modelo(entrada, perfiles)
+        except ErrorConfig as e:
+            raise ErrorConfig(f"{ruta}: delegar_modelos {entrada!r}: {e}") from None
+    config.delegar_modelos = listas["delegar_modelos"]
+    config.agentes = _agentes(datos.get("agentes", {}), perfiles, ruta)
     defecto = datos.get("modelo_por_defecto")
     if defecto is None:
         config.avisos.append("No hay modelo_por_defecto: elige uno con /model perfil:modelo.")
@@ -365,6 +380,52 @@ def cargar(ruta: Path | None = None) -> Config:
     if not perfiles:
         config.avisos.append(f"{ruta} no define ningún perfil en [proveedores].")
     return config
+
+
+_NOMBRE_ROL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+_CLAVES_ROL = {"descripcion", "prompt", "herramientas", "modelo", "max_pasos", "respaldo"}
+
+
+def _agentes(datos: object, perfiles: Mapping[str, Perfil], ruta: Path) -> dict[str, dict[str, Any]]:
+    """Valida ``[agentes.<rol>]`` (F5 §2.8). El modelo solo se valida con separar_modelo, como respaldo."""
+    from panzuda.subagentes import CATEGORIAS_ROL, ROLES_PREDEFINIDOS
+
+    if not isinstance(datos, dict):
+        raise ErrorConfig(f"{ruta}: [agentes] debe ser una tabla de roles.")
+    salida: dict[str, dict[str, Any]] = {}
+    for nombre, tabla in datos.items():
+        donde = f"{ruta}: [agentes.{nombre}]"
+        if not _NOMBRE_ROL.fullmatch(nombre):
+            raise ErrorConfig(f"{donde}: el nombre debe ser minúsculas, cifras, '_' o '-' (máx. 32).")
+        if not isinstance(tabla, dict):
+            raise ErrorConfig(f"{donde} debe ser una tabla.")
+        desconocidas = set(tabla) - _CLAVES_ROL
+        if desconocidas:
+            raise ErrorConfig(f"{donde}: claves desconocidas {sorted(desconocidas)}.")
+        for clave in ("descripcion", "prompt", "modelo"):
+            if clave in tabla and not (isinstance(tabla[clave], str) and tabla[clave].strip()):
+                raise ErrorConfig(f"{donde}: '{clave}' debe ser un texto no vacío.")
+        if nombre not in ROLES_PREDEFINIDOS and not ("prompt" in tabla and "descripcion" in tabla):
+            raise ErrorConfig(f"{donde}: un rol nuevo necesita 'prompt' y 'descripcion'.")
+        herramientas = tabla.get("herramientas", [])
+        if (
+            not isinstance(herramientas, list)
+            or not all(h in CATEGORIAS_ROL for h in herramientas)
+            or len(set(herramientas)) != len(herramientas)
+        ):
+            raise ErrorConfig(f"{donde}: 'herramientas' debe ser una lista sin repetir de {list(CATEGORIAS_ROL)}.")
+        pasos = tabla.get("max_pasos", 25)
+        if isinstance(pasos, bool) or not isinstance(pasos, int) or not 1 <= pasos <= 100:
+            raise ErrorConfig(f"{donde}: 'max_pasos' debe ser un entero entre 1 y 100.")
+        if "respaldo" in tabla and not isinstance(tabla["respaldo"], bool):
+            raise ErrorConfig(f"{donde}: 'respaldo' debe ser true o false.")
+        if "modelo" in tabla:
+            try:
+                separar_modelo(tabla["modelo"], perfiles)
+            except ErrorConfig as e:
+                raise ErrorConfig(f"{donde}: modelo: {e}") from None
+        salida[nombre] = dict(tabla)
+    return salida
 
 
 def _normalizar(texto: str, perfiles: Mapping[str, Perfil]) -> str:

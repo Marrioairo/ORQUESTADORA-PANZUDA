@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from panzuda import protocolo_json
@@ -67,6 +67,8 @@ class OpcionesAgente:
     redactar: Callable[[str], str] = field(default=lambda t: t)
     # Instrucciones del proyecto (AGENTS.md…) para el prompt de sistema: (nombre, texto). F4 §3.
     instrucciones: tuple[str, str] | None = None
+    # Prompt del rol de un sub-agente (F5 §2.4); va antes de las instrucciones del proyecto.
+    prompt_rol: str | None = None
 
 
 @dataclass
@@ -98,9 +100,10 @@ def sistema(raiz: str, opciones: OpcionesAgente | None, resumen: str | None = No
     """Prompt de sistema. ``resumen``: bloque de /compactar (F4 §4.3), que va al final."""
     if opciones is None:
         return resumen
+    prompt_rol = getattr(opciones, "prompt_rol", None)  # admite objetos que imitan OpcionesAgente
     if opciones.modo == "ninguno":
         # Solo chat: sin instrucciones de herramientas, pero sí las del proyecto y el resumen (F4 §3).
-        partes = []
+        partes = [f"Tu rol: {prompt_rol}"] if prompt_rol else []
         if opciones.instrucciones:
             partes.append(f"Instrucciones del proyecto ({opciones.instrucciones[0]}):\n{opciones.instrucciones[1]}")
         if resumen:
@@ -125,8 +128,15 @@ def sistema(raiz: str, opciones: OpcionesAgente | None, resumen: str | None = No
             "\nPara compilar, probar o inspeccionar usa ejecutar_comando; no tiene entrada estándar, así que "
             "evita los comandos interactivos. Tras cambiar código, ejecuta las pruebas para comprobarlo."
         )
-    if nombres - {"leer_archivo", "listar", "buscar"}:
+    if "delegar" in nombres:
+        texto += (
+            "\nPara encargar una parte del trabajo a un sub-agente usa delegar. El sub-agente no ve esta "
+            "conversación: escribe un brief autocontenido (objetivo, archivos y criterios de aceptación)."
+        )
+    if nombres - {"leer_archivo", "listar", "buscar", "delegar"}:
         texto += "\nEl usuario puede denegar cualquier escritura o comando; si lo hace, respeta su motivo."
+    if prompt_rol:
+        texto += f"\n\nTu rol: {prompt_rol}"
     if opciones.instrucciones:
         nombre, contenido = opciones.instrucciones
         texto += f"\n\nInstrucciones del proyecto ({nombre}):\n{contenido}"
@@ -279,19 +289,17 @@ class Conversacion:
             self._pendientes = list(llamadas)
             self._modo_pendientes = opciones.modo
 
-            paso_invalido = bool(errores_formato)
             resultados_json: list[tuple[str, str, str]] = []
             self._resultados_json, self._errores_json = resultados_json, errores_formato
-            for llamada in llamadas:
-                contenido, invalida = await self._ejecutar(llamada, opciones, avisar)
-                paso_invalido = paso_invalido or invalida
-                if opciones.modo == "json":
-                    resultados_json.append((llamada.id, llamada.nombre, contenido))
-                else:
-                    self.historial.append(
-                        Mensaje("tool", contenido, id_llamada=llamada.id, nombre_herramienta=llamada.nombre)
-                    )
-                self._pendientes.remove(llamada)
+            if _paralelas(llamadas, opciones.registro):
+                invalidas_paso = await self._ejecutar_paralelo(llamadas, opciones, avisar, resultados_json)
+            else:
+                invalidas_paso = False
+                for llamada in llamadas:
+                    contenido, invalida = await self._ejecutar(llamada, opciones, avisar)
+                    invalidas_paso = invalidas_paso or invalida
+                    self._anotar(llamada, contenido, opciones.modo, resultados_json)
+            paso_invalido = bool(errores_formato) or invalidas_paso
             if opciones.modo == "json":
                 self.historial.append(
                     Mensaje(
@@ -357,6 +365,56 @@ class Conversacion:
         r.texto, r.razonamiento = "".join(texto), "".join(razonamiento)
         return r, uso
 
+    def _anotar(
+        self, llamada: LlamadaHerramienta, contenido: str, modo: str, resultados_json: list[tuple[str, str, str]]
+    ) -> None:
+        """Pasa el resultado de una llamada al historial (o al bloque json del paso) y la saca de pendientes."""
+        if modo == "json":
+            resultados_json.append((llamada.id, llamada.nombre, contenido))
+        else:
+            self.historial.append(Mensaje("tool", contenido, id_llamada=llamada.id, nombre_herramienta=llamada.nombre))
+        self._pendientes.remove(llamada)
+
+    async def _ejecutar_paralelo(
+        self,
+        llamadas: list[LlamadaHerramienta],
+        opciones: OpcionesAgente,
+        avisar: Callable[[EventoTurno], None],
+        resultados_json: list[tuple[str, str, str]],
+    ) -> bool:
+        """Ejecuta a la vez las llamadas de un paso (F5 §2.5). Devuelve si hubo alguna inválida.
+
+        Cada resultado se guarda en su ranura al terminar. Si una tarea falla o se cancela, o se cancela
+        el turno, se cancelan y se ESPERAN las demás; los resultados ya obtenidos pasan al historial en
+        el orden de las llamadas y las que quedan pendientes las cierra _reparar.
+        """
+        ranuras: list[tuple[str, bool] | None] = [None] * len(llamadas)
+
+        async def una(i: int) -> None:
+            ranuras[i] = await self._ejecutar(llamadas[i], opciones, avisar)
+
+        tareas = [asyncio.create_task(una(i)) for i in range(len(llamadas))]
+        causa: BaseException | None = None
+        try:
+            pendientes: set[asyncio.Task[None]] = set(tareas)
+            while pendientes and causa is None:
+                hechas, pendientes = await asyncio.wait(pendientes, return_when=asyncio.FIRST_COMPLETED)
+                for t in hechas:
+                    if t.cancelled():
+                        causa = asyncio.CancelledError()
+                    elif t.exception() is not None:
+                        causa = t.exception()
+        except asyncio.CancelledError as e:
+            causa = e
+        if causa is not None and await _drenar(tareas):
+            causa = asyncio.CancelledError()  # otro Ctrl+C mientras se esperaba a las tareas
+        for llamada, ranura in zip(llamadas, ranuras, strict=True):
+            if ranura is not None:
+                self._anotar(llamada, ranura[0], opciones.modo, resultados_json)
+        if causa is not None:
+            raise causa
+        return any(r is not None and r[1] for r in ranuras)
+
     async def _ejecutar(
         self, llamada: LlamadaHerramienta, opciones: OpcionesAgente, avisar: Callable[[EventoTurno], None]
     ) -> tuple[str, bool]:
@@ -390,7 +448,7 @@ class Conversacion:
 
         avisar(EjecucionHerramienta(herramienta.nombre, args))
         try:
-            salida = await herramienta.ejecutar(args, opciones.contexto)
+            salida = await herramienta.ejecutar(args, replace(opciones.contexto, avisar=avisar))
             ok = True
         except ErrorHerramienta as e:
             salida, ok = f"Error: {e}", False
@@ -406,6 +464,34 @@ class Conversacion:
     def _fallo(llamada: LlamadaHerramienta, mensaje: str, avisar: Callable[[EventoTurno], None]) -> str:
         avisar(ResultadoHerramienta(llamada.nombre, False, mensaje))
         return mensaje
+
+
+def _paralelas(llamadas: list[LlamadaHerramienta], registro: Registro) -> bool:
+    """Solo van a la vez si son varias y TODAS son de herramientas paralelas (F5 §2.5)."""
+    if len(llamadas) < 2:
+        return False
+    herramientas = [registro.obtener(ll.nombre) for ll in llamadas]
+    return all(h is not None and h.paralela for h in herramientas)
+
+
+async def _drenar(tareas: list[asyncio.Task[None]]) -> bool:
+    """Cancela las tareas y espera a que terminen todas, aunque llegue otra cancelación.
+
+    Devuelve True si se recibió una cancelación mientras se esperaba (hay que relanzarla).
+    """
+    recancelado = False
+    for t in tareas:
+        t.cancel()
+    pendientes = {t for t in tareas if not t.done()}
+    while pendientes:
+        try:
+            _, pendientes = await asyncio.wait(pendientes)
+        except asyncio.CancelledError:
+            recancelado = True  # ya tienen la cancelación pedida: se deja que terminen su limpieza
+    for t in tareas:
+        if not t.cancelled():
+            t.exception()  # recogida: sin avisos de "exception was never retrieved"
+    return recancelado
 
 
 def _resumen(contenido: str) -> str:
