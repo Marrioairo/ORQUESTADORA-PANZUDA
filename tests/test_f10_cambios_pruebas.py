@@ -199,7 +199,7 @@ async def test_escribir_lo_mismo_no_registra(tmp_path: Path) -> None:
 
 
 async def test_herramientas_registran_y_sin_registro_igual(tmp_path: Path) -> None:
-    (tmp_path / "a.txt").write_text("uno\n", encoding="utf-8")
+    (tmp_path / "a.txt").write_bytes(b"uno\n")  # bytes exactos: write_text pone \r\n en Windows
     r = RegistroCambios()
     r.nuevo_turno()
     ctx = ctx_con(tmp_path, r)
@@ -234,7 +234,7 @@ async def test_escritura_fallida_anula(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 async def test_segunda_escritura_fallida_conserva_final(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "a.txt").write_text("uno\n", encoding="utf-8")
+    (tmp_path / "a.txt").write_bytes(b"uno\n")  # bytes exactos: write_text pone \r\n en Windows
     r = RegistroCambios()
     r.nuevo_turno()
     ctx = ctx_con(tmp_path, r)
