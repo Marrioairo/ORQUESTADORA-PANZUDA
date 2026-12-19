@@ -46,6 +46,7 @@ RESERVADOS = frozenset(
         "ejecutar_comando",
         "delegar",
         "agente_externo",
+        "registrar_hallazgo",
         "lectura",
         "escritura",
         "ejecucion",

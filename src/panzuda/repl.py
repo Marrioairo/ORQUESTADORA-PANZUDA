@@ -5,18 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeVar
 
 from rich.console import Console
 from rich.markup import escape
 
-from panzuda import sesiones
+from panzuda import informe, sesiones
 from panzuda.alcance import Alcance, ErrorAlcance, RegistroHuellas, cargar_alcance, ruta_huellas
 from panzuda.config import (
     MODOS_PERMISOS,
@@ -50,6 +52,7 @@ from panzuda.conversacion import (
 from panzuda.evidencias import Evidencias
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
 from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
+from panzuda.herramientas.hallazgos import registrar_hallazgo
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp
 from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
@@ -81,6 +84,8 @@ Comandos:
   /alcance                   alcance de las pruebas de seguridad: autorización, ventana y objetivos
   /alcance cargar <ruta>     carga un archivo de alcance (fuera del proyecto); /alcance quitar lo quita
   /evidencias                registro de evidencias de las herramientas de red y su verificación
+  /hallazgos                 hallazgos registrados en el alcance cargado
+  /informe [ruta]            informe en Markdown del alcance (nunca sobrescribe un archivo)
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -183,6 +188,7 @@ class Estado:
     def _registro_base(self) -> Registro:
         """Integradas y herramientas CLI declaradas (F5.5 §2.4); sin delegar."""
         registro = registro_completo()
+        registro.agregar(registrar_hallazgo(lambda: self.politica))  # F8.1 §2.3
         for decl in self.config.herramientas_cli.values():
             registro.agregar(herramienta_cli(decl))
         return registro
@@ -721,6 +727,10 @@ async def comando(estado: Estado, linea: str) -> bool:
             await _cmd_alcance(estado, linea.strip().split(maxsplit=2)[1:])
         elif nombre == "/evidencias":
             _cmd_evidencias(estado)
+        elif nombre == "/hallazgos":
+            _cmd_hallazgos(estado)
+        elif nombre == "/informe":
+            _cmd_informe(estado, linea.strip().split(maxsplit=1)[1:])
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
@@ -817,6 +827,63 @@ def _cmd_evidencias(estado: Estado) -> None:
         c.print("[green]Cadena verificada: sin errores.[/]")
     for error in errores:
         c.print(f"  [red]✗[/] {escape(error)}")
+
+
+def _directorio_alcance(estado: Estado) -> Path | None:
+    ev = estado.politica.evidencias
+    if ev is None or estado.politica.alcance is None:
+        estado.consola.print("No hay alcance cargado.")
+        return None
+    return ev.ruta.parent
+
+
+def _cmd_hallazgos(estado: Estado) -> None:
+    """F8.1 §2.7: los hallazgos de todas las cadenas del alcance cargado."""
+    directorio = _directorio_alcance(estado)
+    if directorio is None:
+        return
+    c = estado.consola
+    lista = informe.hallazgos(informe.leer_cadenas(directorio).cadenas)
+    if not lista:
+        c.print("Sin hallazgos registrados en este alcance.")
+        return
+    for h in lista:
+        r = h.registro
+        aviso = "⚠ " if h.cadena.errores else ""
+        texto = f"{aviso}[{r.get('severidad')}] {r.get('titulo', '')} · {r.get('objetivo', '')} · {informe.origen(h)}"
+        c.print(_seguro(estado.redactor, texto.replace("\n", " ")), emoji=False, highlight=False)
+
+
+def _cmd_informe(estado: Estado, args: list[str]) -> None:
+    """F8.1 §2.8: informe en Markdown; nunca sobrescribe."""
+    directorio = _directorio_alcance(estado)
+    alcance = estado.politica.alcance
+    if directorio is None or alcance is None:
+        return
+    c = estado.consola
+    lectura = informe.leer_cadenas(directorio)
+    texto = informe.generar_informe(alcance, lectura, datetime.now(UTC), estado.redactor)
+    if args:
+        ruta = Path(args[0].strip())
+    else:
+        ruta = directorio / f"informe-{datetime.now(UTC):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}.md"
+    try:
+        if not args:
+            directorio.mkdir(parents=True, exist_ok=True, mode=0o700)
+        informe.escribir_informe(ruta, texto)
+    except FileExistsError:
+        c.print(f"[red]No se escribió el informe:[/] {escape(visible(str(ruta)))} ya existe.", emoji=False)
+        return
+    except OSError as e:
+        c.print(f"[red]No se pudo escribir el informe:[/] {escape(e.strerror or str(e))}")
+        return
+    n = len(informe.hallazgos(lectura.cadenas))
+    con_errores = sum(1 for cad in lectura.cadenas if cad.errores)
+    c.print(
+        f"Informe: {escape(visible(str(ruta)))} ({n} hallazgos; {con_errores} cadenas con errores)",
+        highlight=False,
+        emoji=False,
+    )
 
 
 async def _cmd_model(estado: Estado, args: list[str]) -> None:

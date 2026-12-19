@@ -111,12 +111,13 @@ class Regla:
 
 
 def sujetos_validos(extra: frozenset[str] = frozenset()) -> frozenset[str]:
-    """Categorías, herramientas integradas, delegar, agente_externo y ``extra`` (herramientas CLI, F5.5)."""
+    """Categorías, integradas, delegar, agente_externo, registrar_hallazgo y ``extra`` (herramientas CLI, F5.5)."""
     from panzuda.herramientas import registro_completo
 
     # delegar no está en registro_completo (los sub-agentes no la reciben), pero admite reglas (F5 §2.2).
     integradas = {h.nombre for h in registro_completo().todas()}
-    return frozenset(CATEGORIAS) | integradas | {"delegar", "agente_externo"} | extra
+    # registrar_hallazgo (F8.1 §2.3) se construye en el Estado, como delegar.
+    return frozenset(CATEGORIAS) | integradas | {"delegar", "agente_externo", "registrar_hallazgo"} | extra
 
 
 def parsear_regla(texto: str, extra: frozenset[str] = frozenset()) -> Regla:
