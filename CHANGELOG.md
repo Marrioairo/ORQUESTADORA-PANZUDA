@@ -2,6 +2,20 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.12.0] - 2026-12-19 · F9: modo privado por proyecto
+
+### Añadido
+- **Modo privado:** niveles `abierta`, `propia` y `local`, en `privacidad` de `config.toml`, `.panzuda/privacidad.toml` del proyecto, `--privacidad` y `/privacidad`. Manda el más restrictivo, y `/privacidad` nunca baja del suelo que fijen la config o el proyecto.
+- `ubicacion` en los perfiles (`"propia"` o `"nube"`), en los agentes externos y en los servidores MCP (`"local"`, `"propia"` o `"nube"`, por defecto `"nube"`).
+- `/privacidad` muestra el nivel y qué destinos se permiten; `/model` marca los bloqueados; aviso al arrancar.
+
+### Seguridad
+- Un único punto de control antes de cualquier petición a un modelo (activo, respaldo, sub-agentes, `/compactar`, `/model <perfil>`): si el nivel no lo permite, no se lee la clave ni se toca la red. El respaldo salta al siguiente permitido sin esperar.
+- Lo local solo se demuestra con la URL: IP literales de loopback o red privada, o `localhost`. Formas raras (`127.1`, `0x7f.1`, `2130706433`, userinfo, caracteres no ASCII) cuentan como nube.
+- El cliente de Anthropic ya no sigue redirecciones y, con nivel distinto de `abierta`, desactiva su telemetría OpenTelemetry. Hacia destinos locales, con nivel distinto de `abierta`, se ignoran los proxies del entorno.
+- Agentes externos y MCP no permitidos no se lanzan; un MCP en marcha se desconecta al subir el nivel.
+- Las sesiones registran su nivel (evento `privacidad`, repetido en los mensajes): reanudar desde otro directorio no lo baja. Un `.panzuda/privacidad.toml` inválido impide arrancar o reanudar.
+
 ## [0.11.0] - 2026-12-18 · F8.1: hallazgos e informe
 
 ### Añadido

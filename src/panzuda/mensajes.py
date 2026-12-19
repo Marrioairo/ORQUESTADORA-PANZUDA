@@ -64,6 +64,7 @@ TiposError = Literal[
     "sin_herramientas",
     "configuracion",
     "sin_saldo",  # créditos agotados o cuota de facturación (F4.5 §2.6)
+    "privacidad",  # el modo privado no permite el destino (F9 §2.5)
 ]
 
 

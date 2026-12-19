@@ -34,6 +34,11 @@ def main(argv: list[str] | None = None) -> int:
         "--resume", nargs="?", const="", metavar="ID", help="reanuda la sesión ID o la más reciente de este directorio"
     )
     parser.add_argument("--alcance", type=Path, metavar="RUTA", help="archivo de alcance de las pruebas de seguridad")
+    parser.add_argument(
+        "--privacidad",
+        choices=("abierta", "propia", "local"),
+        help="nivel del modo privado; nunca baja del que fijen config.toml o .panzuda/privacidad.toml",
+    )
     parser.add_argument("--sin-sesion", action="store_true", help="no guarda la sesión en disco")
     parser.add_argument("--timeout", type=float, metavar="S", help="con -p: tiempo máximo del turno en segundos")
     parser.add_argument("--version", action="version", version=f"panzuda {__version__}")
@@ -77,7 +82,15 @@ def main(argv: list[str] | None = None) -> int:
         from panzuda.no_interactivo import denegar_siempre
 
         confirmar = denegar_siempre
-    estado = Estado(config, consola, confirmar=confirmar, guardar_sesion=not args.sin_sesion)
+    try:
+        estado = Estado(config, consola, confirmar=confirmar, guardar_sesion=not args.sin_sesion)
+    except ErrorConfig as e:  # p. ej. .panzuda/privacidad.toml inválido: falla cerrado (F9 §2.3)
+        error.print(f"[bold red]Error de configuración:[/] {escape(str(e))}", highlight=False)
+        return EXIT_CONFIG
+    if args.privacidad:
+        aviso = config.privacidad.iniciar(args.privacidad)
+        if aviso:
+            config.avisos.append(aviso)
     if args.resume is not None:
         try:
             if args.resume:
@@ -105,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     if codigo is not None:
         estado.cerrar_sesion()
         return codigo
+    if config.privacidad.nivel != "abierta":
+        config.avisos.append(f"Modo privado: {config.privacidad.nivel} (por {config.privacidad.origen_nivel})")
     if estado.perfil:  # ya hay modelo (--model o --resume): el aviso de modelo_por_defecto sobra
         config.avisos[:] = [a for a in config.avisos if not a.startswith("No hay modelo_por_defecto")]
 

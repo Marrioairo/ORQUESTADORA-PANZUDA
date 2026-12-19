@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ from typing import Any
 
 import anthropic
 
-from panzuda.config import ErrorConfig, comprobar_envio_clave
+from panzuda.config import comprobar_envio_clave
 from panzuda.mensajes import (
     BloquesProveedor,
     ErrorProveedor,
@@ -126,7 +127,7 @@ class ProveedorAnthropic(ProveedorHTTP):
     """Habla con la Messages API mediante ``client.beta.messages.stream``."""
 
     def _cliente_sdk(self) -> anthropic.AsyncAnthropic:
-        url = self.perfil.resolver_url(self._url_sobrescrita)
+        url = self._resolver_url()  # modo privado (F9 §2.4) antes de la clave
         clave = self._config.clave(self.perfil)
         # Sin clave_env, el SDK puede usar ANTHROPIC_API_KEY o el perfil de `ant auth login`:
         # se exige HTTPS (o loopback) siempre, haya o no clave declarada.
@@ -136,9 +137,32 @@ class ProveedorAnthropic(ProveedorHTTP):
             for nombre in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
                 self._redactor.registrar(os.environ.get(nombre) or None)
         timeout = anthropic.Timeout(connect=10.0, read=self.perfil.timeout_lectura_s, write=30.0, pool=10.0)
-        return anthropic.AsyncAnthropic(
-            api_key=clave, base_url=url, max_retries=self.perfil.reintentos, timeout=timeout
-        )
+        privacidad = self._config.privacidad
+        # Cliente HTTP propio: sin redirecciones (el control vale para la única petición) y, con nivel
+        # no abierto hacia la red local, sin proxies del entorno (F9 §2.4). El SDK usa httpx2, no httpx.
+        http_client = anthropic.DefaultAsyncHttpxClient(follow_redirects=False, trust_env=privacidad.trust_env(url))
+        extra: dict[str, Any] = {} if privacidad.nivel == "abierta" else {"open_telemetry": False}
+        try:
+            return anthropic.AsyncAnthropic(
+                api_key=clave,
+                base_url=url,
+                max_retries=self.perfil.reintentos,
+                timeout=timeout,
+                http_client=http_client,
+                **extra,
+            )
+        except BaseException:
+            _cerrar_en_segundo_plano(http_client)
+            raise
+
+    def _error_al_preparar(self, e: Exception) -> ErrorProveedor:
+        """Fallo al construir el cliente: nunca escapa (F9 §2.4)."""
+        try:
+            return self._error(e)
+        except Exception:  # noqa: BLE001 - p. ej. FileNotFoundError por SSL_CERT_FILE
+            return ErrorProveedor(
+                "configuracion", f"'{self.nombre}': no se pudo preparar el cliente ({type(e).__name__})."
+            )
 
     def _parametros(
         self, mensajes: list[Mensaje], herramientas: list[EsquemaHerramienta], modelo: str
@@ -171,7 +195,11 @@ class ProveedorAnthropic(ProveedorHTTP):
 
     async def listar_modelos(self) -> list[str]:
         try:
-            async with self._cliente_sdk() as cliente:
+            cliente = self._cliente_sdk()
+        except Exception as e:  # noqa: BLE001
+            raise ErrorListado(self._error_al_preparar(e)) from None
+        try:
+            async with cliente:
                 return sorted([m.id async for m in cliente.models.list()])
         except Exception as e:  # noqa: BLE001 - se tipifica en _error o se relanza
             raise ErrorListado(self._error(e)) from None
@@ -181,8 +209,8 @@ class ProveedorAnthropic(ProveedorHTTP):
     ) -> AsyncIterator[Evento]:
         try:
             cliente = self._cliente_sdk()
-        except ErrorConfig as e:
-            yield self.error_de_excepcion(e)
+        except Exception as e:  # noqa: BLE001 - cualquier fallo al preparar es un error tipificado
+            yield self._error_al_preparar(e)
             return
         try:
             async with cliente, cliente.beta.messages.stream(**self._parametros(mensajes, herramientas, modelo)) as s:
@@ -251,6 +279,19 @@ class ProveedorAnthropic(ProveedorHTTP):
         if isinstance(e, anthropic.AnthropicError):
             return ErrorProveedor("configuracion", f"'{self.nombre}': {self._redactor(str(e))[:500]}")
         return self.error_de_excepcion(e)
+
+
+_CIERRES: set[asyncio.Task[None]] = set()  # referencias hasta que terminan (asyncio solo guarda débiles)
+
+
+def _cerrar_en_segundo_plano(cliente: Any) -> None:
+    """Cierra un ``http_client`` que no llegó a usarse (aún no abrió conexiones)."""
+    try:
+        tarea = asyncio.get_running_loop().create_task(cliente.aclose())
+    except RuntimeError:  # sin bucle en marcha: no hay conexiones que cerrar
+        return
+    _CIERRES.add(tarea)
+    tarea.add_done_callback(_CIERRES.discard)
 
 
 def _desde_el_ultimo_salto(contenido: list[Any]) -> list[Any]:

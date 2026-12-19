@@ -115,6 +115,35 @@ Reglas de seguridad:
 - **Contenido ajeno:** las descripciones, esquemas y resultados vienen del servidor. Se recortan, se limpian de caracteres de control y las descripciones llevan delante `[MCP <servidor>]`, pero pueden intentar darle instrucciones al modelo. Revisa lo que confirmas.
 - **Límites:** 100 herramientas por servidor y esquemas de hasta 16 KB; con más de 128 herramientas en total, algunos proveedores (OpenAI) fallan, así que filtra con `incluir`/`excluir`. En `-p` se conectan los servidores con `auto = true` y se cierran al terminar.
 
+### Modo privado (F9)
+Para trabajar con código o datos de clientes sin que salgan hacia una API en la nube.
+
+- **Niveles:**
+
+  | Nivel | Se permite | Para qué |
+  |---|---|---|
+  | `abierta` (por defecto) | todo | Como siempre. |
+  | `propia` | local y servidores tuyos | Tu Qwen en Kaggle o Colab. Ojo: Google y Cloudflare ven el tráfico. |
+  | `local` | solo tu equipo y tu red | Lo más estricto. |
+
+- **Dónde se fija** (manda el más restrictivo):
+  - `privacidad = "local"` en `config.toml`;
+  - `.panzuda/privacidad.toml` en el proyecto, con `nivel = "local"`. Viaja con el repositorio del cliente. Si existe y está mal escrito, panzuda no arranca;
+  - `--privacidad local` al arrancar (REPL y `-p`);
+  - `/privacidad local` en el REPL. Se puede bajar, pero nunca por debajo de lo que fijen la config o el proyecto.
+- **Qué es local:** solo lo que demuestra la URL: `localhost`, `127.x`, `::1` y las IP de red privada (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`, `fc00::/7`, `fe80::/10`). Un nombre como `mipc.lan` cuenta como nube, porque no se resuelve DNS. Para tu notebook de Kaggle o Colab, o un servidor tuyo, pon `ubicacion = "propia"` en su perfil. `ubicacion = "nube"` fuerza nube aunque la URL sea local (por ejemplo, un proxy local hacia una API).
+- **Qué se bloquea:** cualquier petición a un modelo no permitido. Esto incluye el modelo activo, los eslabones del respaldo (se salta al primero permitido, sin esperar), los sub-agentes, `/compactar` y `/model <perfil>`. No se envía nada: ni la conversación, ni la clave.
+- **Agentes externos y MCP:** son procesos que pueden hablar con quien quieran, así que por defecto cuentan como nube. Declara `ubicacion = "local"` (o `"propia"`) en `[agentes.<rol>]` o `[mcp.<servidor>]` si de verdad no salen de tu red, como Burp en tu equipo o tus agentes en Go. En modo privado, un MCP no permitido no se arranca, y si subes el nivel se desconecta.
+- **Sesiones:** la sesión recuerda su nivel. Si la reanudas desde otro directorio, sigue con el nivel del proyecto donde se creó. Solo `/sesion nueva` lo baja.
+- **`/privacidad`** muestra el nivel, quién lo fija y qué perfiles, agentes y MCP están permitidos o bloqueados. `/model` marca los bloqueados.
+- **Límites (léelos):**
+  - `ejecutar_comando` puede enviar datos fuera (`curl`, `git push`). Con datos de clientes, usa `preguntar` y reglas `denegar`.
+  - Las herramientas CLI que declaras son tuyas: el modo privado no las filtra.
+  - Si un MCP o un agente declarado `local` habla con la nube, panzuda no lo ve.
+  - Una red privada no siempre es tuya: una VM en la nube con `10.x` o una VPN cuentan como local.
+  - En nivel distinto de `abierta`, las conexiones a destinos locales ignoran `HTTP(S)_PROXY` y también `SSL_CERT_FILE`/`SSL_CERT_DIR`.
+  - El nivel del proyecto se lee al arrancar. Si un comando borra `.panzuda/privacidad.toml`, la sesión en curso no baja, pero la siguiente sí.
+
 ### Alcance, evidencias y hallazgos (F8 y F8.1)
 - **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.
 
@@ -158,6 +187,7 @@ panzuda --model kaggle:qwen2.5-coder:7b
 panzuda --resume                         # continúa la última sesión de este directorio
 panzuda -p "ejecuta las pruebas y resume los fallos" --model deepseek:deepseek-chat
 git diff | panzuda -p - --permisos solo_lectura
+panzuda --privacidad local               # nada sale de tu equipo ni de tu red
 ```
 
 Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo que necesitaría tu permiso se deniega (usa reglas `permitir` o `--permisos automatico` si lo quieres). Códigos de salida: `0` bien, `1` fallo de la tarea (límite de pasos, 429, `--timeout`), `2` configuración o proveedor (sin modelo, clave, conexión, `--resume` sin sesión), `130` Ctrl+C. `--sin-sesion` no guarda nada.
@@ -172,6 +202,7 @@ Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo q
 | `/tools` | Herramientas disponibles, modo de permisos y directorio de trabajo. |
 | `/permisos` | Muestra el modo y las reglas. `/permisos solo_lectura\|preguntar\|automatico` lo cambia. |
 | `/sesion` | Sesión actual. `/sesion lista`, `/sesion nueva`, `/sesion reanudar <id>`, `/sesion borrar <id>`. |
+| `/privacidad` | Modo privado: nivel, suelo y destinos permitidos. `/privacidad abierta\|propia\|local` lo cambia. |
 | `/contexto` | Tokens usados frente al `contexto` del perfil, instrucciones cargadas, uso y coste estimado. `/contexto recargar` relee `AGENTS.md`. |
 | `/agentes` | Roles de sub-agente: modelo, herramientas y límite de pasos. |
 | `/alcance` | Alcance vigente. `/alcance cargar RUTA`, `/alcance quitar`. |

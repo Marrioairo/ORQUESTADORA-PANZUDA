@@ -54,12 +54,21 @@ from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_
 from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
 from panzuda.herramientas.hallazgos import registrar_hallazgo
 from panzuda.herramientas.rutas import Confinamiento
-from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp
+from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp, mensaje_bloqueo_mcp
 from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
+from panzuda.privacidad import (
+    ARCHIVO_PROYECTO,
+    DESCRIPCION,
+    NIVELES,
+    cargar_nivel_proyecto,
+    clase_perfil,
+    mas_restrictivo,
+    rango,
+)
 from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
 from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
-from panzuda.seguridad import Redactor
+from panzuda.seguridad import Redactor, host_de
 from panzuda.sesiones import DatosSesion, ErrorSesion, Sesion
 from panzuda.subagentes import Delegador, EventoSubagente, FinSubagente, InicioSubagente, roles
 
@@ -76,6 +85,8 @@ Comandos:
   /permisos                  modo y reglas de permisos
   /permisos <modo>           cambia a solo_lectura, preguntar o automatico
   /sesion                    sesión actual; /sesion lista | nueva | reanudar <id> | borrar <id>
+  /privacidad                modo privado: nivel, suelo y qué destinos se permiten
+  /privacidad <nivel>        cambia a abierta, propia o local (nunca por debajo del suelo)
   /contexto                  tokens, instrucciones del proyecto y uso; /contexto recargar
   /compactar [N]             resume los turnos antiguos y conserva los últimos N (por defecto 2)
   /agentes                   roles de sub-agente para delegar: modelo, herramientas y pasos
@@ -118,6 +129,11 @@ class Estado:
     ) -> None:
         self.config = config
         self.confinamiento = Confinamiento(raiz or Path.cwd())
+        # F9 §2.3: el nivel del proyecto, antes que nada; un archivo inválido impide arrancar (ErrorConfig).
+        nivel_proyecto = cargar_nivel_proyecto(self.confinamiento.raiz)
+        if nivel_proyecto is not None:
+            origen = str(self.confinamiento.raiz / ARCHIVO_PROYECTO)
+            config.privacidad.combinar_base(nivel_proyecto, origen)
         self.registro = self._registro_base()
         # Herramientas CLI (F5.5 §2.4) y servidores MCP (F5.6 §2.4): sujetos de reglas.
         extra = frozenset(config.herramientas_cli) | frozenset(config.mcp)
@@ -216,9 +232,12 @@ class Estado:
             objetivos = list(nombres)
 
         async def conectar(nombre: str) -> None:
+            decl = self.config.mcp[nombre]
+            if not self.config.privacidad.permite(decl.ubicacion):  # F9 §2.6: ni se lanza el proceso
+                avisos.append(f"MCP '{nombre}': no se conecta: {mensaje_bloqueo_mcp(self.config.privacidad, decl)}")
+                return
             if nombre in self.servidores_mcp:
                 await self._desconectar_mcp(nombre)
-            decl = self.config.mcp[nombre]
             servidor = ServidorMcp(decl, ClienteMcp(decl))
             self.servidores_mcp[nombre] = servidor
             cliente = servidor.cliente
@@ -227,7 +246,9 @@ class Estado:
                 remotas = await cliente.iniciar(self.contexto())
                 avisos.extend(cliente.avisos)
                 ocupados = {h.nombre for h in self.registro.todas()}
-                herramientas, omitidas = herramientas_mcp(decl, cliente, remotas, ocupados)
+                herramientas, omitidas = herramientas_mcp(
+                    decl, cliente, remotas, ocupados, privacidad=self.config.privacidad
+                )
                 avisos.extend(omitidas)
                 for h in herramientas:
                     self.registro.agregar(h)
@@ -255,6 +276,29 @@ class Estado:
         self.delegador.registro_base.quitar_grupo(nombre)
         if servidor is not None and servidor.cliente is not None:
             await servidor.cliente.cerrar()
+
+    async def aplicar_nivel(self) -> list[str]:
+        """Tras subir el nivel: cierra los servidores MCP que ya no se permiten (F9 §2.6) y lo registra."""
+        privacidad = self.config.privacidad
+        avisos = []
+        for nombre in list(self.servidores_mcp):
+            decl = self.config.mcp[nombre]
+            if not privacidad.permite(decl.ubicacion):
+                await self._desconectar_mcp(nombre)
+                avisos.append(f"MCP '{nombre}': desconectado por el modo privado «{privacidad.nivel}».")
+        self.registrar_privacidad()
+        return avisos
+
+    def registrar_privacidad(self) -> None:
+        """Guarda en la sesión el suelo y el nivel máximo si subieron (F9 §2.3)."""
+        privacidad = self.config.privacidad
+        if self.sesion is None or self.guardado_roto:
+            return
+        try:
+            self.sesion.registrar_privacidad(privacidad.suelo, privacidad.nivel_max)
+        except OSError as e:
+            self.guardado_roto = True
+            mostrar_error(self.consola, self.redactor, f"No se pudo guardar la sesión ({e.strerror or e}).")
 
     async def cerrar_mcp(self) -> None:
         """Cierra todos los servidores. No lanza: va al final de los ``finally``."""
@@ -293,7 +337,16 @@ class Estado:
                     conversacion.uso_pendiente = None
                     return
                 modelo = self.etiqueta if self.perfil else None
-                self.sesion = Sesion.crear(self.confinamiento.raiz, modelo, self.redactor, self.dir_sesiones)
+                privacidad = self.config.privacidad
+                registrar = privacidad.suelo != "abierta" or privacidad.nivel_max != "abierta"
+                self.sesion = Sesion.crear(
+                    self.confinamiento.raiz,
+                    modelo,
+                    self.redactor,
+                    self.dir_sesiones,
+                    suelo=privacidad.suelo if registrar else None,
+                    nivel=privacidad.nivel_max if registrar else None,
+                )
             self.sesion.guardar_historial(
                 conversacion.historial, (self.etiqueta, uso.entrada, uso.salida) if uso else None
             )
@@ -321,12 +374,24 @@ class Estado:
         """
         if self.sesion is not None and self.sesion.id == datos.id:
             raise ErrorSesion(f"la sesión {datos.id} ya es la sesión actual")
+        privacidad = self.config.privacidad
+        suelo = self._suelo_al_reanudar(datos)  # primer paso: puede fallar sin cambiar nada (F9 §2.3)
         nueva = None
         if self.guardar_sesion and not self.guardado_roto:
-            nueva, datos = Sesion.continuar(datos, self.redactor)  # datos releídos bajo el bloqueo
+            nueva, datos = Sesion.continuar(  # datos releídos bajo el bloqueo
+                datos, self.redactor, suelo=suelo, nivel=mas_restrictivo(privacidad.nivel, suelo)
+            )
+            suelo = nueva.suelo
         self.cerrar_sesion()
         self.sesion = nueva
         avisos = list(datos.avisos)
+        if privacidad.subir_suelo(suelo, f"sesión {datos.id}"):
+            avisos.append(f"Modo privado: el nivel sube a «{privacidad.nivel}» por la sesión {datos.id}.")
+        if rango(datos.nivel_max) > rango(privacidad.nivel):
+            avisos.append(
+                f"Esta sesión usó el nivel «{datos.nivel_max}»; ahora estás en «{privacidad.nivel}»: "
+                f"/privacidad {datos.nivel_max} para recuperarlo."
+            )
         self.conversacion = self._nueva_conversacion()
         self.conversacion.historial = list(datos.historial)
         self.conversacion.resumen, self.conversacion.tarea = datos.resumen, datos.tarea
@@ -340,7 +405,28 @@ class Estado:
             avisos.append(f"La sesión se creó en {datos.raiz}; las herramientas trabajan en {self.confinamiento.raiz}.")
         return avisos
 
+    def _suelo_al_reanudar(self, datos: DatosSesion) -> str:
+        """Suelo actual, el registrado en la sesión y el del proyecto de su raíz si es otra (F9 §2.3)."""
+        suelo = mas_restrictivo(self.config.privacidad.suelo, datos.suelo)
+        try:
+            otra_raiz = bool(datos.raiz) and not sesiones.misma_ruta(datos.raiz, self.confinamiento.raiz)
+        except ValueError:  # raíz malformada (p. ej. con NUL): falla cerrado
+            raise ErrorSesion(
+                "no se reanuda: la raíz guardada no es válida; no se puede comprobar su privacidad"
+            ) from None
+        if otra_raiz:
+            try:
+                nivel = cargar_nivel_proyecto(Path(datos.raiz))
+            except ErrorConfig as e:
+                raise ErrorSesion(
+                    f"no se reanuda: no se puede leer el nivel de privacidad de su proyecto ({e})"
+                ) from None
+            if nivel is not None:
+                suelo = mas_restrictivo(suelo, nivel)
+        return suelo
+
     def nueva_sesion(self) -> None:
+        self.config.privacidad.restablecer()
         self.cerrar_sesion()
         self.conversacion = self._nueva_conversacion()
         self.ultimo_uso = None
@@ -714,7 +800,9 @@ async def comando(estado: Estado, linea: str) -> bool:
         elif nombre == "/permisos":
             await _cmd_permisos(estado, args)
         elif nombre == "/sesion":
-            _cmd_sesion(estado, args)
+            await _cmd_sesion(estado, args)
+        elif nombre == "/privacidad":
+            await _cmd_privacidad(estado, args)
         elif nombre == "/contexto":
             _cmd_contexto(estado, args)
         elif nombre == "/compactar":
@@ -895,7 +983,9 @@ async def _cmd_model(estado: Estado, args: list[str]) -> None:
         c.print(f"Modelo activo: [bold]{escape(estado.etiqueta)}[/]")
         for nombre, perfil in sorted(estado.config.perfiles.items()):
             modelos = ", ".join(perfil.modelos) or "(sin lista; usa /model " + nombre + ")"
-            c.print(f"  [cyan]{escape(nombre)}[/] ({perfil.tipo}): {escape(modelos)}")
+            clase = _clase_de(estado, perfil)
+            bloqueo = "" if clase is None or estado.config.privacidad.permite(clase) else " (bloqueado por privacidad)"
+            c.print(f"  [cyan]{escape(nombre)}[/] ({perfil.tipo}): {escape(modelos)}{escape(bloqueo)}")
         return
     objetivo = args[0]
     if ":" not in objetivo:
@@ -914,6 +1004,57 @@ async def _cmd_model(estado: Estado, args: list[str]) -> None:
     if perfil.modelos and estado.modelo not in perfil.modelos:
         aviso = " (no está en la lista del perfil; se intentará igualmente)"
     c.print(f"Modelo activo: [bold]{escape(estado.etiqueta)}[/]{escape(aviso)}. Historial conservado.")
+
+
+def _clase_de(estado: Estado, perfil: Perfil) -> str | None:
+    """Clase del perfil con su URL actual, o None si aún no tiene URL."""
+    try:
+        return clase_perfil(perfil, perfil.resolver_url(estado.urls.get(perfil.nombre)))
+    except ErrorConfig:
+        return None
+
+
+async def _cmd_privacidad(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    privacidad = estado.config.privacidad
+    if len(args) > 1 or (args and args[0].lower() not in NIVELES):
+        c.print(escape(f"Uso: /privacidad [{' | '.join(NIVELES)}]"))
+        return
+    if args:
+        anterior = privacidad.nivel
+        aviso = privacidad.fijar(args[0].lower())  # ErrorPrivacidad (ErrorConfig) si baja del suelo
+        c.print(f"Modo privado: [bold]{privacidad.nivel}[/].")
+        if aviso:
+            c.print(f"[yellow]Aviso:[/] {escape(aviso)}")
+        if rango(privacidad.nivel) > rango(anterior):
+            for texto in await estado.aplicar_nivel():
+                c.print(f"[yellow]Aviso:[/] {escape(texto)}")
+        return
+    c.print(
+        f"Modo privado: [bold]{privacidad.nivel}[/] · suelo {privacidad.suelo} "
+        f"({_seguro(estado.redactor, privacidad.origen)})"
+    )
+
+    def fila(que: str, clase: str | None, detalle: str = "") -> None:
+        if clase is None:
+            c.print(f"  {escape(que)}: sin URL")
+            return
+        marca = "permitido" if privacidad.permite(clase) else "[red]bloqueado[/]"
+        c.print(f"  {escape(que)}: {DESCRIPCION[clase]}{escape(detalle)} · {marca}")
+
+    for nombre, perfil in sorted(estado.config.perfiles.items()):
+        try:
+            url = perfil.resolver_url(estado.urls.get(nombre))
+        except ErrorConfig:
+            fila(f"perfil {nombre}", None)
+            continue
+        host = host_de(url) or "?"
+        fila(f"perfil {nombre}", clase_perfil(perfil, url), f" ({host})")
+    for rol in roles(estado.config).values():
+        if rol.externo:
+            fila(f"agente externo {rol.nombre}", rol.ubicacion)
+    for nombre, decl in estado.config.mcp.items():
+        fila(f"MCP {nombre}", decl.ubicacion)
 
 
 def _cmd_tools(estado: Estado) -> None:
@@ -1004,7 +1145,7 @@ def _cmd_agentes(estado: Estado) -> None:
         c.print(escape(f"Modelos que el agente puede elegir: {', '.join(estado.config.delegar_modelos)}"))
 
 
-def _cmd_sesion(estado: Estado, args: list[str]) -> None:
+async def _cmd_sesion(estado: Estado, args: list[str]) -> None:
     c = estado.consola
     sub = args[0].lower() if args else ""
     try:
@@ -1034,7 +1175,9 @@ def _cmd_sesion(estado: Estado, args: list[str]) -> None:
             c.print(f"Sesión {escape(args[1])} borrada.")
         elif sub == "reanudar" and len(args) == 2:
             datos = sesiones.leer(sesiones.ruta_de(args[1], estado.dir_sesiones))
-            for aviso in estado.reanudar(datos):
+            avisos = estado.reanudar(datos)
+            avisos += await estado.aplicar_nivel()  # el suelo pudo subir: cierra los MCP no permitidos
+            for aviso in avisos:
                 c.print(f"[yellow]Aviso:[/] {_seguro(estado.redactor, aviso)}", emoji=False)
             c.print(
                 f"Sesión {escape(datos.id)} reanudada: {len(datos.historial)} mensajes · modelo "

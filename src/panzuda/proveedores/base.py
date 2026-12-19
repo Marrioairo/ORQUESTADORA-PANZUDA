@@ -10,6 +10,7 @@ import httpx
 
 from panzuda.config import Config, ErrorClaveAusente, ErrorConfig, Perfil, comprobar_envio_clave
 from panzuda.mensajes import ErrorProveedor, Evento, Mensaje
+from panzuda.privacidad import ErrorPrivacidad
 from panzuda.seguridad import Redactor
 
 EsquemaHerramienta = dict[str, Any]  # {"nombre", "descripcion", "parametros": JSON Schema}
@@ -74,9 +75,15 @@ class ProveedorHTTP:
 
     # -- preparación (puede fallar sin enviar nada) --------------------------
 
+    def _resolver_url(self) -> str:
+        """URL efectiva, ya aprobada por el modo privado (F9 §2.4): antes de leer la clave o tocar la red."""
+        url = self.perfil.resolver_url(self._url_sobrescrita)
+        self._config.privacidad.comprobar_perfil(self.perfil, url)
+        return url
+
     def _preparar(self) -> tuple[str, dict[str, str]]:
         """Devuelve (url_base, cabeceras). Lanza ErrorConfig si no es seguro o falta algo."""
-        url = self.perfil.resolver_url(self._url_sobrescrita)
+        url = self._resolver_url()
         clave = self._config.clave(self.perfil)
         comprobar_envio_clave(self.perfil, url, clave is not None)
         self._redactor.registrar(clave)
@@ -85,13 +92,20 @@ class ProveedorHTTP:
             cabeceras["Authorization"] = f"Bearer {clave}"
         return url, cabeceras
 
-    def _cliente(self) -> httpx.AsyncClient:
+    def _cliente(self, url: str) -> httpx.AsyncClient:
         timeout = httpx.Timeout(connect=10.0, read=self.perfil.timeout_lectura_s, write=30.0, pool=10.0)
-        return httpx.AsyncClient(timeout=timeout, follow_redirects=False, transport=self._transporte)
+        return httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            transport=self._transporte,
+            trust_env=self._config.privacidad.trust_env(url),
+        )
 
     # -- errores --------------------------------------------------------------
 
     def error_de_excepcion(self, e: Exception) -> ErrorProveedor:
+        if isinstance(e, ErrorPrivacidad):  # antes que ErrorConfig: es subclase suya (F9 §2.4)
+            return ErrorProveedor("privacidad", str(e))
         if isinstance(e, ErrorClaveAusente):
             return ErrorProveedor("autenticacion", str(e))
         if isinstance(e, ErrorConfig):
