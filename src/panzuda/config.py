@@ -126,6 +126,7 @@ class Config:
     delegar_modelos: list[str] = field(default_factory=list)
     # Herramientas CLI declarativas ya validadas: {nombre: DeclaracionCli} (F5.5 §2.4).
     herramientas_cli: dict[str, Any] = field(default_factory=dict)
+    mcp: dict[str, Any] = field(default_factory=dict)  # [mcp.<servidor>] (F5.6)
 
     def cadena(self, principal: str) -> list[str]:
         """El principal y después ``respaldo`` con ``"*"`` expandido, sin duplicados (F4.6 §2.2)."""
@@ -315,6 +316,7 @@ def cargar(ruta: Path | None = None) -> Config:
         "agentes",
         "delegar_modelos",
         "herramientas_cli",
+        "mcp",
     }
     desconocidas = set(datos) - conocidas
     if desconocidas:
@@ -338,8 +340,9 @@ def cargar(ruta: Path | None = None) -> Config:
 
     # Antes que las reglas: sus nombres son sujetos válidos (F5.5 §2.4).
     herramientas_cli = _herramientas_cli(datos.get("herramientas_cli", {}), perfiles, ruta)
+    mcp = _mcp(datos.get("mcp", {}), perfiles, frozenset(herramientas_cli), ruta)  # servidores: sujetos (F5.6 §2.4)
     try:
-        parsear_reglas(listas["permitir"] + listas["denegar"], frozenset(herramientas_cli))
+        parsear_reglas(listas["permitir"] + listas["denegar"], frozenset(herramientas_cli) | frozenset(mcp))
     except ErrorReglas as e:
         raise ErrorConfig(f"{ruta}: {e}.") from None
 
@@ -352,6 +355,7 @@ def cargar(ruta: Path | None = None) -> Config:
         denegar=listas["denegar"],
         entorno_excluir=listas["entorno_excluir"],
         herramientas_cli=herramientas_cli,
+        mcp=mcp,
     )
     if "instrucciones_proyecto" in datos:
         if any("/" in n or "\\" in n or n in (".", "..") for n in listas["instrucciones_proyecto"]):
@@ -410,6 +414,22 @@ def _herramientas_cli(datos: object, perfiles: Mapping[str, Perfil], ruta: Path)
             salida[nombre] = leer_declaracion(nombre, tabla, _protegidas(perfiles))
         except ErrorPlantilla as e:
             raise ErrorConfig(f"{ruta}: [herramientas_cli.{nombre}]: {e}") from None
+    return salida
+
+
+def _mcp(datos: object, perfiles: Mapping[str, Perfil], cli: frozenset[str], ruta: Path) -> dict[str, Any]:
+    """Valida ``[mcp.<servidor>]`` (F5.6 §2.1)."""
+    from panzuda.herramientas.cli import ErrorPlantilla
+    from panzuda.mcp import leer_declaracion_mcp
+
+    if not isinstance(datos, dict):
+        raise ErrorConfig(f"{ruta}: [mcp] debe ser una tabla de servidores.")
+    salida: dict[str, Any] = {}
+    for nombre, tabla in datos.items():
+        try:
+            salida[nombre] = leer_declaracion_mcp(nombre, tabla, _protegidas(perfiles), cli)
+        except ErrorPlantilla as e:
+            raise ErrorConfig(f"{ruta}: [mcp.{nombre}]: {e}") from None
     return salida
 
 

@@ -48,6 +48,7 @@ from panzuda.conversacion import (
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
 from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
 from panzuda.herramientas.rutas import Confinamiento
+from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp
 from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
 from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
@@ -72,6 +73,8 @@ Comandos:
   /contexto                  tokens, instrucciones del proyecto y uso; /contexto recargar
   /compactar [N]             resume los turnos antiguos y conserva los últimos N (por defecto 2)
   /agentes                   roles de sub-agente para delegar: modelo, herramientas y pasos
+  /mcp                       servidores MCP: estado, programa, herramientas y últimos errores
+  /mcp conectar <servidor>   (re)conecta un servidor MCP y vuelve a leer sus herramientas
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -105,7 +108,8 @@ class Estado:
         self.config = config
         self.confinamiento = Confinamiento(raiz or Path.cwd())
         self.registro = self._registro_base()
-        extra = frozenset(config.herramientas_cli)  # herramientas CLI: sujetos de reglas (F5.5 §2.4)
+        # Herramientas CLI (F5.5 §2.4) y servidores MCP (F5.6 §2.4): sujetos de reglas.
+        extra = frozenset(config.herramientas_cli) | frozenset(config.mcp)
         denegar_proyecto, avisos = cargar_reglas_proyecto(self.confinamiento.raiz, extra)
         config.avisos.extend(avisos)
         reglas = Reglas(
@@ -141,6 +145,7 @@ class Estado:
         # Variables que se pasan a programas externos: se redactan como las claves (F5.5 §2.5, m-G).
         pasadas = [n for d in config.herramientas_cli.values() for n in d.entorno_pasar]
         pasadas += [n for r in config.agentes.values() for n in r.get("entorno_pasar", [])]
+        pasadas += [n for d in config.mcp.values() for n in d.entorno_pasar]
         for nombre in pasadas:
             self.redactor.registrar(os.environ.get(nombre))
         # F4: sesión (se crea el archivo con el primer turno), instrucciones del proyecto y contexto.
@@ -163,6 +168,9 @@ class Estado:
             etiqueta_activa=lambda: self.etiqueta,
         )
         self.registro.agregar(self.delegador.herramienta())
+        # F5.6: servidores MCP conectados (o que fallaron), por nombre.
+        self.servidores_mcp: dict[str, ServidorMcp] = {}
+        self.avisos_mcp: list[str] = []  # los de la última conexión (se conservan si se cancela)
 
     def _registro_base(self) -> Registro:
         """Integradas y herramientas CLI declaradas (F5.5 §2.4); sin delegar."""
@@ -170,6 +178,77 @@ class Estado:
         for decl in self.config.herramientas_cli.values():
             registro.agregar(herramienta_cli(decl))
         return registro
+
+    # --- MCP (spec F5.6 §2.5) -------------------------------------------------------
+
+    async def conectar_mcp(self, nombres: list[str] | None = None) -> list[str]:
+        """Conecta en paralelo los servidores con ``auto`` (o los nombrados). Devuelve los avisos.
+
+        Un servidor que falla deja un aviso y no afecta a los demás. Cada cliente se guarda antes de
+        arrancar, para que ``cerrar_mcp`` lo cubra aunque se cancele la conexión.
+        """
+        # En el Estado, no en una variable local: si se cancela, los avisos ya reunidos no se pierden (m4).
+        self.avisos_mcp = avisos = []
+        if nombres is None:
+            objetivos = [n for n, d in self.config.mcp.items() if d.auto]
+            if objetivos and self.confinamiento.contiene(Path.home().resolve()):
+                avisos.append(
+                    "El directorio de trabajo contiene tu carpeta personal: el modelo podría cambiar la "
+                    "configuración de los servidores MCP (.npmrc, uv…). No se conectan solos; usa /mcp conectar "
+                    "<servidor>."
+                )
+                objetivos = []
+        else:
+            objetivos = list(nombres)
+
+        async def conectar(nombre: str) -> None:
+            if nombre in self.servidores_mcp:
+                await self._desconectar_mcp(nombre)
+            decl = self.config.mcp[nombre]
+            servidor = ServidorMcp(decl, ClienteMcp(decl))
+            self.servidores_mcp[nombre] = servidor
+            cliente = servidor.cliente
+            assert cliente is not None
+            try:
+                remotas = await cliente.iniciar(self.contexto())
+                avisos.extend(cliente.avisos)
+                ocupados = {h.nombre for h in self.registro.todas()}
+                herramientas, omitidas = herramientas_mcp(decl, cliente, remotas, ocupados)
+                avisos.extend(omitidas)
+                for h in herramientas:
+                    self.registro.agregar(h)
+                    self.delegador.registro_base.agregar(h)
+                servidor.herramientas = [h.nombre for h in herramientas]
+            except Exception as e:  # noqa: BLE001 - cualquier fallo de un servidor es un aviso (Goldfish M1)
+                avisos.append(f"MCP '{nombre}': no se pudo conectar: {str(e) or type(e).__name__}")
+                self.registro.quitar_grupo(nombre)
+                self.delegador.registro_base.quitar_grupo(nombre)
+                servidor.herramientas = []
+                await cliente.cerrar(inmediato=True)
+
+        await asyncio.gather(*(conectar(n) for n in objetivos))
+        total = len(self.registro.todas())
+        if objetivos and total > TOPE_HERRAMIENTAS_PROVEEDOR:
+            avisos.append(
+                f"Hay {total} herramientas y algunos proveedores (OpenAI) no admiten más de "
+                f"{TOPE_HERRAMIENTAS_PROVEEDOR} por petición: filtra con 'incluir' o 'excluir' en [mcp.<servidor>]."
+            )
+        return avisos
+
+    async def _desconectar_mcp(self, nombre: str) -> None:
+        servidor = self.servidores_mcp.pop(nombre, None)
+        self.registro.quitar_grupo(nombre)
+        self.delegador.registro_base.quitar_grupo(nombre)
+        if servidor is not None and servidor.cliente is not None:
+            await servidor.cliente.cerrar()
+
+    async def cerrar_mcp(self) -> None:
+        """Cierra todos los servidores. No lanza: va al final de los ``finally``."""
+        clientes = [s.cliente for s in self.servidores_mcp.values() if s.cliente is not None]
+        resultados = await asyncio.gather(*(c.cerrar() for c in clientes), return_exceptions=True)
+        for r in resultados:
+            if isinstance(r, Exception):
+                self.consola.print(f"[yellow]Aviso:[/] no se pudo cerrar un servidor MCP: {escape(str(r))}")
 
     def recargar_instrucciones(self) -> None:
         self.instrucciones, avisos = cargar_instrucciones(self.confinamiento, self.config.instrucciones_proyecto)
@@ -600,6 +679,8 @@ async def comando(estado: Estado, linea: str) -> bool:
             await _cmd_compactar(estado, args)
         elif nombre == "/agentes":
             _cmd_agentes(estado)
+        elif nombre == "/mcp":
+            await _cmd_mcp(estado, args)
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
@@ -649,7 +730,47 @@ def _cmd_tools(estado: Estado) -> None:
     )
     for h in estado.registro_activo().todas():
         origen = "" if h.origen == "integrada" else f", {h.origen}"
-        c.print(f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria}{escape(origen)})[/] {escape(h.descripcion)}")
+        c.print(
+            f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria}{escape(origen)})[/] {escape(visible(h.descripcion))}"
+        )
+
+
+async def _cmd_mcp(estado: Estado, args: list[str]) -> None:
+    c = estado.consola
+    if args and args[0] == "conectar":
+        if len(args) != 2 or args[1] not in estado.config.mcp:
+            c.print(f"Uso: /mcp conectar <servidor> ({escape(', '.join(estado.config.mcp) or 'no hay servidores')})")
+            return
+        _, cancelado = await ejecutar_cancelable(estado.conectar_mcp([args[1]]))
+        for aviso in estado.avisos_mcp:
+            c.print(f"[yellow]Aviso:[/] {_seguro(estado.redactor, aviso)}")
+        if cancelado:
+            c.print("Conexión cancelada.")
+        servidor = estado.servidores_mcp.get(args[1])
+        if servidor is not None and servidor.cliente is not None and servidor.cliente.estado == "conectado":
+            c.print(f"MCP '{escape(args[1])}': conectado, {len(servidor.herramientas)} herramientas.")
+        return
+    if args:
+        c.print("Uso: /mcp | /mcp conectar <servidor>")
+        return
+    if not estado.config.mcp:
+        c.print(escape("No hay servidores MCP. Decláralos en [mcp.<servidor>] de config.toml."))
+        return
+    for nombre, decl in estado.config.mcp.items():
+        servidor = estado.servidores_mcp.get(nombre)
+        cliente = servidor.cliente if servidor else None
+        situacion = cliente.estado if cliente else ("sin conectar" if decl.auto else "sin conectar (auto = false)")
+        c.print(f"[bold]{escape(nombre)}[/]: {_seguro(estado.redactor, situacion)}")
+        programa = cliente.programa if cliente and cliente.programa else decl.comando[0]
+        c.print(f"  programa: {_seguro(estado.redactor, programa)}")
+        if servidor and servidor.herramientas:
+            for n in servidor.herramientas:
+                h = estado.registro.obtener(n)
+                c.print(f"  [cyan]{escape(n)}[/] [dim]({h.categoria if h else '?'})[/]")
+        if cliente and cliente.errores.strip():
+            c.print("  últimos errores:")
+            for linea in cliente.errores.strip().splitlines()[-10:]:
+                c.print(f"    [dim]{_seguro(estado.redactor, linea)}[/]")
 
 
 def _cmd_agentes(estado: Estado) -> None:
@@ -816,7 +937,7 @@ async def _cmd_permisos(estado: Estado, args: list[str]) -> None:
     c = estado.consola
     if not args:
         for linea in estado.politica.describir():
-            c.print(f"  {escape(linea)}")
+            c.print(f"  {escape(visible(estado.redactor(linea)))}")  # claves de sesión con argumentos MCP
         return
     modo = args[0].lower()
     if len(args) != 1 or modo not in MODOS_PERMISOS:
@@ -1015,7 +1136,10 @@ def confirmador_de_consola(
                 return True, ""
             if palabra.lower() == "t" and not resto:
                 if para_sesion is not None and para_sesion():
-                    consola.print("  [dim]Permitido durante esta sesión (exactamente este comando o esta ruta).[/]")
+                    consola.print(
+                        "  [dim]Permitido durante esta sesión (exactamente este comando, esta ruta o esta llamada "
+                        "con estos argumentos).[/]"
+                    )
                     return True, ""
                 consola.print("  't' no está disponible para esta operación; responde s o n.")
                 continue
@@ -1063,10 +1187,17 @@ async def bucle(estado: Estado) -> int:
     for aviso in estado.config.avisos:  # pueden traer texto del archivo de sesión: se hace visible
         c.print(f"[yellow]Aviso:[/] {escape(visible(aviso))}")
     try:
+        if estado.config.mcp:  # F5.6 §2.5: dentro del try, para que el finally cierre lo que arrancó
+            _, cancelado = await ejecutar_cancelable(estado.conectar_mcp())
+            for aviso in estado.avisos_mcp:
+                c.print(f"[yellow]Aviso:[/] {_seguro(estado.redactor, aviso)}")
+            if cancelado:
+                c.print("Conexión MCP cancelada; usa /mcp conectar <servidor>.")
         return await _leer_ordenes(estado, sesion)
     finally:
         detener_arrancados(estado)
         estado.cerrar_sesion()
+        await estado.cerrar_mcp()  # nunca lanza: va la última
 
 
 async def _leer_ordenes(estado: Estado, sesion: object) -> int:

@@ -182,7 +182,10 @@ class Delegador:
 
     @property
     def registro_base(self) -> Registro:
-        """Herramientas que pueden recibir los sub-agentes (integradas y CLI, sin delegar)."""
+        """Herramientas que pueden recibir los sub-agentes (integradas, CLI y MCP; sin delegar).
+
+        Es un objeto distinto del registro principal: las herramientas MCP se añaden y se quitan en los dos.
+        """
         return self._registro_base
 
     # --- Herramienta ------------------------------------------------------------------

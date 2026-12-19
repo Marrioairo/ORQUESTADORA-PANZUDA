@@ -2,6 +2,24 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.9.0] - 2026-12-17 · F5.6: cliente MCP por stdio
+
+### Añadido
+- **Servidores MCP** en `[mcp.<servidor>]`: panzuda los lanza por stdio, hace el handshake (`initialize`, versiones 2024-11-05 a 2025-11-25) y registra sus herramientas como `<servidor>__<herramienta>`, también para los sub-agentes. Pensado para **Burp Suite** a través del proxy stdio de la extensión oficial de PortSwigger.
+- Opciones `timeout_s`, `arranque_s`, `auto`, `entorno_pasar`, `incluir`, `excluir`, `lectura` y `directorio`.
+- `/mcp` (estado, programa, herramientas y últimos errores) y `/mcp conectar <servidor>`.
+- Reglas por servidor: `permitir = ["burp(get_*)"]`, `denegar = ["burp(*)"]`.
+- La opción `t` admite herramientas MCP: permite esa llamada exacta, con esos argumentos.
+
+### Seguridad
+- `resolver_programa` también rechaza un programa cuyo **directorio** real está dentro del proyecto, aunque el programa sea un enlace a otro sitio (por ejemplo `proyecto/.venv/bin/python` en el `PATH`). Antes, ese intérprete pasaba el filtro y leía `pyvenv.cfg` y `site-packages` del proyecto. Afecta también a las herramientas CLI y a los agentes externos de F5.5.
+- Los servidores MCP nunca arrancan en el proyecto: su directorio es `directorio` o el del programa. Ningún argumento puede apuntar al proyecto. Con el proyecto en tu carpeta personal, no se conectan solos.
+- El entorno de un servidor MCP no lleva rastro del proyecto: se quitan del `PATH` las entradas relativas o dentro del proyecto (un venv activado, por ejemplo), y `VIRTUAL_ENV`, `PYTHONPATH` o `NODE_PATH` si apuntan a él. Así el servidor, que arranca sin confirmación, no puede lanzar un `node` o un `python` escrito por el modelo.
+- Sin capacidades de cliente (sin sampling, roots ni elicitation); entorno filtrado como en F5.5; líneas de hasta 16 MiB, 100 herramientas y esquemas de 16 KB por servidor; procesos cerrados al salir, también con Ctrl+C y en `-p`.
+
+### Cambiado
+- `/permisos` recorta y redacta las claves de sesión largas.
+
 ## [0.8.1] - 2026-12-17 · Programas del sistema por ruta absoluta
 
 ### Seguridad
