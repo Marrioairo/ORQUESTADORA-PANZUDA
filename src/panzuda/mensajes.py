@@ -26,6 +26,7 @@ class Mensaje:
     llamadas: list[LlamadaHerramienta] = field(default_factory=list)
     id_llamada: str | None = None  # solo rol "tool"
     nombre_herramienta: str | None = None  # solo rol "tool"
+    es_resultado: bool = False  # user que lleva resultados de herramientas (protocolo json)
 
 
 # --- Eventos que emite Provider.chat ---------------------------------------
@@ -70,3 +71,23 @@ class ErrorProveedor:
 
 
 Evento = TextoDelta | RazonamientoDelta | LlamadaHerramienta | Uso | Fin | ErrorProveedor
+
+
+def fusionar_usuarios(mensajes: list[Mensaje]) -> list[Mensaje]:
+    """Une mensajes ``user`` consecutivos (algunas plantillas exigen alternar roles).
+
+    Pasa, por ejemplo, tras un turno interrumpido en modo JSON, donde los resultados de
+    herramientas viajan como mensaje ``user``.
+    """
+    salida: list[Mensaje] = []
+    for m in mensajes:
+        if salida and m.rol == "user" and salida[-1].rol == "user":
+            anterior = salida[-1]
+            salida[-1] = Mensaje(
+                "user",
+                f"{anterior.contenido}\n\n{m.contenido}",
+                es_resultado=anterior.es_resultado and m.es_resultado,
+            )
+        else:
+            salida.append(m)
+    return salida

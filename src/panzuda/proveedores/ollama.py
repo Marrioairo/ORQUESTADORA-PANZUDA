@@ -16,6 +16,7 @@ from panzuda.mensajes import (
     RazonamientoDelta,
     TextoDelta,
     Uso,
+    fusionar_usuarios,
 )
 from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, ProveedorHTTP, leer_limitado
 from panzuda.proveedores.openai_compat import herramientas_a_openai
@@ -23,7 +24,7 @@ from panzuda.proveedores.openai_compat import herramientas_a_openai
 
 def mensajes_a_ollama(mensajes: list[Mensaje]) -> list[dict[str, Any]]:
     salida: list[dict[str, Any]] = []
-    for m in mensajes:
+    for m in fusionar_usuarios(mensajes):
         if m.rol == "tool":
             salida.append({"role": "tool", "content": m.contenido, "tool_name": m.nombre_herramienta or ""})
             continue

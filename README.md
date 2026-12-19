@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F1: proveedores de modelos y chat en streaming.** Ya puedes conversar con cualquier proveedor configurado. El agente con herramientas llega en F2.
+**Fase F2: agente con herramientas de solo lectura.** El modelo puede leer, listar y buscar archivos del directorio donde arrancas `panzuda`, nunca fuera de él. La edición y la ejecución de comandos llegan en F3.
 
 | Fase | Contenido |
 |---|---|
@@ -65,7 +65,10 @@ panzuda --model kaggle:qwen2.5-coder:7b
 | `/model kaggle` | Pregunta al servidor qué modelos tiene. No gasta tokens. |
 | `/model deepseek:deepseek-chat` | Cambia de modelo sin perder la conversación. |
 | `/proveedor url kaggle https://xxxx.trycloudflare.com/v1` | Fija la URL del túnel de Kaggle o Colab, que cambia en cada sesión. |
+| `/tools` | Herramientas disponibles, modo de permisos y directorio de trabajo. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
+
+Leer un archivo con secretos (`.env`, `*.key`, `*.pem`, `id_rsa`…) siempre pide permiso: `s` para permitir, `n <motivo>` para denegar y explicarle el motivo al modelo.
 
 En el prompt:
 - **Ctrl+C** cancela la respuesta en curso sin cerrar la sesión.

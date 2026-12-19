@@ -41,10 +41,13 @@ async def test_error_no_guarda_respuesta() -> None:
     assert conv.historial == []  # ni parcial ni user suelto (M1 Goldfish)
 
 
-async def test_llamadas_en_f1_no_se_ejecutan() -> None:
+async def test_llamadas_sin_herramientas_ofrecidas_no_se_ejecutan() -> None:
+    # F2: el mensaje ya no menciona F1; la garantía (no se ejecuta nada) se mantiene.
     p = ProveedorSimulado([[LlamadaHerramienta("c1", "listar", "{}"), Fin("tool_calls")]])
-    r = await Conversacion().turno(p, "m", "x")
-    assert not r.ok and "F1" in r.error.mensaje
+    conv = Conversacion()
+    r = await conv.turno(p, "m", "x")
+    assert not r.ok and "no se le ofrecieron" in r.error.mensaje
+    assert conv.historial == []
 
 
 async def test_sin_modelo_error_claro_y_sin_simular(config_basica) -> None:
@@ -67,7 +70,9 @@ async def test_model_cambia_en_caliente_y_conserva_historial(config_basica) -> N
     await turno(estado, "pregunta 2")
     mensajes, _, modelo = b.peticiones[0]
     assert modelo == "qwen2.5-coder:7b"
-    assert [m.contenido for m in mensajes] == ["pregunta 1", "de A", "pregunta 2"]
+    # F2 antepone un prompt de sistema en cada petición; el historial se conserva igual.
+    assert mensajes[0].rol == "system"
+    assert [m.contenido for m in mensajes[1:]] == ["pregunta 1", "de A", "pregunta 2"]
     assert "entrada 3" in salida.getvalue()
 
 
@@ -112,7 +117,7 @@ async def test_cancelar_turno_descarta_parcial(config_basica) -> None:
     r = await turno(estado, "otra vez")  # la sesión sigue utilizable
     assert r is not None and r.ok
     # La petición siguiente alterna roles: no hay dos 'user' seguidos.
-    assert [m.rol for m in p.peticiones[1][0]] == ["user"]
+    assert [m.rol for m in p.peticiones[1][0] if m.rol != "system"] == ["user"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill(SIGINT) a sí mismo solo es fiable en POSIX")
