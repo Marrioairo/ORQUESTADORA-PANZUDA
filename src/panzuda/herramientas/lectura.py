@@ -265,11 +265,28 @@ def _buscar_python(regex: str, base: Path, glob: str | None, ctx: Contexto) -> s
     return _formatear_coincidencias(coincidencias)
 
 
+def _rg(ctx: Contexto) -> str | None:
+    """Ruta absoluta de rg fuera del proyecto, o None para usar el motor de Python.
+
+    La primera comprobación con ``shutil.which`` (llamada por el módulo) la necesita el fixture ``motor``
+    de las pruebas, que fuerza el motor de Python sustituyéndola: no se debe quitar. La ruta que se
+    ejecuta la da resolver_programa, que nunca devuelve un rg plantado en el proyecto.
+    """
+    if shutil.which("rg") is None:
+        return None
+    from panzuda.herramientas.cli import resolver_programa
+
+    try:
+        return resolver_programa("rg", path=os.environ.get("PATH", ""), raiz=ctx.confinamiento.raiz)
+    except ErrorHerramienta:
+        return None  # el único rg está en el proyecto (o no es ejecutable): motor de Python
+
+
 async def _buscar(args: dict[str, Any], ctx: Contexto) -> str:
     base = _resolver(ctx, args.get("ruta"))
     if not base.exists():
         raise ErrorHerramienta(f"No existe '{args.get('ruta')}'.")
-    rg = shutil.which("rg")
+    rg = _rg(ctx)
     if rg:
         return await _buscar_rg(rg, args["regex"], base, args.get("glob"), ctx)
     return await asyncio.to_thread(_buscar_python, args["regex"], base, args.get("glob"), ctx)

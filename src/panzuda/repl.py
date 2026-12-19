@@ -46,7 +46,7 @@ from panzuda.conversacion import (
     sistema,
 )
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
-from panzuda.herramientas.cli import herramienta_cli
+from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
@@ -861,6 +861,12 @@ def _arrancar(estado: Estado, nombre: str) -> None:
     if previo is not None and previo.poll() is None:
         c.print(f"'{escape(nombre)}' ya está en marcha (PID {previo.pid}).")
         return
+    argv = list(perfil.arranque)
+    try:
+        validar_programa(argv[0])
+        argv[0] = resolver_programa(argv[0], path=os.environ.get("PATH", ""), raiz=estado.confinamiento.raiz)
+    except (ErrorPlantilla, ErrorHerramienta) as e:
+        raise ErrorConfig(f"no se pudo arrancar '{nombre}': {e}") from None
     registro = _dir_datos() / f"arranque-{nombre}.log"
     registro.parent.mkdir(parents=True, exist_ok=True)
     extra: dict[str, object] = (
@@ -871,7 +877,7 @@ def _arrancar(estado: Estado, nombre: str) -> None:
     with open(registro, "ab") as log:
         try:
             proc = subprocess.Popen(  # noqa: S603 - lista de argumentos del perfil, sin shell
-                perfil.arranque, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **extra
+                argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, **extra
             )
         except OSError as e:
             raise ErrorConfig(f"no se pudo arrancar '{nombre}': {e}") from None
@@ -883,7 +889,7 @@ def _arrancar(estado: Estado, nombre: str) -> None:
 
 
 def detener_arrancados(estado: Estado) -> None:
-    from panzuda.herramientas.ejecucion import ES_WINDOWS
+    from panzuda.herramientas.ejecucion import ES_WINDOWS, argumentos_taskkill
 
     for proc in estado.arrancados.values():
         if proc.poll() is not None:
@@ -891,7 +897,7 @@ def detener_arrancados(estado: Estado) -> None:
         try:
             if ES_WINDOWS:
                 subprocess.run(
-                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                    argumentos_taskkill(proc.pid),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,

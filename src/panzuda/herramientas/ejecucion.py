@@ -8,13 +8,13 @@ import contextlib
 import errno
 import locale
 import os
-import shutil
 import signal
 import subprocess
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
@@ -71,7 +71,43 @@ def argumentos_shell(comando: str, windows: bool = ES_WINDOWS) -> list[str]:
         # Con -Command el código de salida es solo 0/1 según $?; se propaga el del último programa.
         sufijo = "\n$__pz = $?; if (-not $__pz) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }"
         return ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", prefijo + comando + sufijo]
-    return [shutil.which("bash") or "/bin/bash", "-c", comando]
+    return ["bash", "-c", comando]  # forma lógica: _ejecutar_comando pone la ruta absoluta (ruta_shell)
+
+
+def ruta_sistema(*partes: str, entorno: Mapping[str, str] | None = None) -> str:
+    """``%SystemRoot%\\System32\\<partes>`` como ruta de Windows, en cualquier plataforma.
+
+    No busca en el PATH ni en el directorio actual, donde el modelo podría plantar un ejecutable.
+    SystemRoot lo controla el usuario, no el modelo; si falta o no es ``X:\\…``, se usa C:\\Windows.
+    """
+    valores = os.environ if entorno is None else entorno
+    raiz = next((v for k, v in valores.items() if k.upper() == "SYSTEMROOT"), "")
+    ruta = PureWindowsPath(raiz)
+    if not (ruta.drive and ruta.drive[1:] == ":" and ruta.is_absolute()):  # ni UNC ni relativa
+        ruta = PureWindowsPath("C:\\Windows")
+    return str(ruta.joinpath("System32", *partes))
+
+
+def argumentos_taskkill(pid: int, entorno: Mapping[str, str] | None = None) -> list[str]:
+    return [ruta_sistema("taskkill.exe", entorno=entorno), "/T", "/F", "/PID", str(pid)]
+
+
+def ruta_shell(raiz: Path, windows: bool = ES_WINDOWS, entorno: Mapping[str, str] | None = None) -> str:
+    """Ruta absoluta del shell de ejecutar_comando, nunca uno plantado en el proyecto."""
+    if windows:
+        return ruta_sistema("WindowsPowerShell", "v1.0", "powershell.exe", entorno=entorno)
+    # Importación diferida: cli importa este módulo en su nivel superior.
+    from panzuda.herramientas.cli import resolver_programa
+
+    valores = os.environ if entorno is None else entorno
+    try:
+        return resolver_programa("bash", path=valores.get("PATH", ""), raiz=raiz, windows=False)
+    except ErrorHerramienta:
+        if Path("/bin/bash").is_file():  # ubicación del sistema: no se compara con la raíz
+            return "/bin/bash"
+        raise ErrorHerramienta(
+            "no se encontró bash en el PATH (solo directorios absolutos, fuera del proyecto)."
+        ) from None
 
 
 def matar_arbol(proc: asyncio.subprocess.Process) -> None:
@@ -80,7 +116,7 @@ def matar_arbol(proc: asyncio.subprocess.Process) -> None:
         if proc.returncode is None:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(
-                    ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                    argumentos_taskkill(proc.pid),
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
@@ -279,8 +315,10 @@ async def _ejecutar_comando(args: dict[str, Any], ctx: Contexto) -> str:
     if not comando.strip():
         raise ErrorHerramienta("el comando está vacío.")
     timeout = int(args.get("timeout_s") or TIMEOUT_DEFECTO)
+    argv = argumentos_shell(comando)
+    argv[0] = ruta_shell(ctx.confinamiento.raiz)
     try:
-        r = await ejecutar_proceso(argumentos_shell(comando), ctx, timeout)
+        r = await ejecutar_proceso(argv, ctx, timeout)
     except ErrorHerramienta as e:
         if "no se encontró el programa" in str(e):
             raise ErrorHerramienta(str(e).replace("el programa", "el shell")) from None
