@@ -7,6 +7,10 @@
 
 modelo_por_defecto = "deepseek:deepseek-chat"
 permisos = "preguntar"   # solo_lectura | preguntar | automatico (también --permisos y /permisos)
+# Modo privado (F9): abierta (todo) | propia (local + servidores tuyos, como Kaggle/Colab) | local (nada sale
+# de tu equipo o tu red). También --privacidad, /privacidad y .panzuda/privacidad.toml en cada proyecto
+# (nivel = "local"); manda el más restrictivo y nunca se baja por debajo del de la config o el proyecto.
+# privacidad = "abierta"
 # Alcance autorizado (F8): sin él, las herramientas de red no se ejecutan. Debe estar FUERA del proyecto.
 # alcance = "C:/pentest/cliente-x/alcance.toml"   # o --alcance RUTA, o /alcance cargar RUTA
 
@@ -73,6 +77,7 @@ clave_env = "GOOGLE_API_KEY"
 tipo = "openai"
 base_url_env = "PANZUDA_URL_KAGGLE"
 clave_env = "KAGGLE_API_KEY"
+ubicacion = "propia"   # F9: tu notebook, no un proveedor; con privacidad = "propia" se permite
 herramientas = "json"
 timeout_lectura_s = 300
 modelos = ["qwen2.5-coder:7b", "cyber-rabbit", "deepseek-r1:7b"]
@@ -115,6 +120,7 @@ externo = ["recon", "--formato", "informe"]   # nombre en el PATH, o ruta absolu
 entrada = "stdin"
 timeout_s = 900
 entorno_pasar = ["RECON_API_KEY"]
+ubicacion = "local"   # F9: por defecto "nube" (bloqueado en modo privado); decláralo solo si no sale de tu red
 
 # Herramienta CLI declarativa (F5.5): sin shell; cada {parametro} va dentro de su argumento.
 # Los parámetros de texto necesitan patron (lista blanca). Úsala solo contra sistemas autorizados.
@@ -148,6 +154,7 @@ defecto = 100
 # timeout_s = 120              # por llamada
 # arranque_s = 30
 # auto = true                  # false: solo con /mcp conectar burp
+# ubicacion = "local"          # F9: por defecto "nube"; Burp en tu equipo es local
 # directorio = "C:/Burp"       # cwd del servidor (absoluto, fuera del proyecto); por defecto, el del programa
 # lectura = []                 # ¡CUIDADO! lo que pongas aquí no pregunta nunca: el historial del proxy
 #                              # tiene cookies y tokens del objetivo y se enviaría al proveedor sin preguntar.

@@ -267,6 +267,40 @@ def test_niveles_en_orden() -> None:
 # --- 5. precedencia ---------------------------------------------------------------------------------
 
 
+def test_origen_del_nivel_se_atribuye_a_quien_lo_fijo() -> None:
+    p = Privacidad("abierta", "config.toml")
+    assert p.origen_nivel == "config.toml"
+    p.iniciar("local")
+    assert p.origen_nivel == "--privacidad"
+    assert "(--privacidad)" in p.mensaje_bloqueo("el perfil 'x'", "nube")
+    p.fijar("propia")
+    assert p.origen_nivel == "/privacidad"
+    p.combinar_base("local", "proy/.panzuda/privacidad.toml")
+    assert p.origen_nivel == "proy/.panzuda/privacidad.toml"
+    p.subir_suelo("local", "sesión abc")  # no sube nada: el origen no cambia
+    assert p.origen_nivel == "proy/.panzuda/privacidad.toml"
+    q = Privacidad("propia", "config.toml")
+    q.iniciar("propia")  # igual al suelo: sigue siendo de la configuración
+    assert q.origen_nivel == "config.toml"
+    q.subir_suelo("local", "sesión abc")
+    assert q.origen_nivel == "sesión abc"
+
+
+def test_aviso_de_arranque_atribuye_el_nivel_a_la_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ruta = tmp_path / "config.toml"
+    ruta.write_text(
+        'modelo_por_defecto = "loc:m"\n[proveedores.loc]\ntipo = "openai"\n'
+        'base_url = "http://127.0.0.1:9/v1"\nmodelos = ["m"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    cli.main(["--config", str(ruta), "--privacidad", "local", "-p", "hola", "--sin-sesion"])
+    salida = " ".join(capsys.readouterr().err.split())
+    assert "Modo privado: local (por --privacidad)" in salida
+
+
 def test_precedencia_y_fijar() -> None:
     p = Privacidad("propia", "config.toml")
     assert p.iniciar("abierta") is not None  # --privacidad por debajo del suelo: aviso
@@ -475,7 +509,7 @@ async def test_anthropic_no_sigue_redirecciones(tmp_path: Path, monkeypatch: pyt
 
 
 @pytest.mark.parametrize(("nivel", "trust", "telemetria"), [("local", False, False), ("abierta", True, None)])
-def test_anthropic_http_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nivel, trust, telemetria) -> None:
+async def test_anthropic_http_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, nivel, trust, telemetria) -> None:
     import anthropic
 
     monkeypatch.setenv("PZ_F9_ANT", "sk-prueba")
@@ -489,10 +523,11 @@ def test_anthropic_http_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(anthropic, "AsyncAnthropic", espia)
     config = config_con(tmp_path, anthropic_perfil("http://127.0.0.1:9"), nivel=nivel)
     p = crear_proveedor(config.perfiles["claude"], config, Redactor())
-    p._cliente_sdk()
+    sdk = p._cliente_sdk()
     cliente = capturado["http_client"]
     assert cliente.follow_redirects is False and cliente.trust_env is trust
     assert capturado.get("open_telemetry") is telemetria
+    await sdk.close()
 
 
 async def test_anthropic_fallo_inesperado_al_construir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -617,7 +652,7 @@ async def test_subagente_con_modelo_de_la_nube_bloqueado(tmp_path: Path, monkeyp
     tn = Transporte()
     principal = ProveedorSimulado(
         [
-            [LlamadaHerramienta("1", "delegar", json.dumps({"rol": "explorador", "brief": "b", "modelo": "nube:m"}))],
+            [LlamadaHerramienta("1", "delegar", json.dumps({"rol": "trabajador", "brief": "b", "modelo": "nube:m"}))],
             [TextoDelta("fin"), Fin("stop")],
         ]
     )
@@ -657,7 +692,8 @@ async def test_compactar_con_modelo_de_la_nube_bloqueado(tmp_path: Path, monkeyp
 
 
 def preparar_externo(tmp_path: Path, ubicacion: str | None, nivel: str, respuestas=("s",)):
-    from test_f55_cli import preparar_estado, toml_externo as toml_ext
+    from test_f55_cli import preparar_estado
+    from test_f55_cli import toml_externo as toml_ext
 
     script = escribir(tmp_path / "bin" / "recon.py", "import sys\nprint('INFORME ' + sys.stdin.read())\n")
     extra = f"ubicacion='{ubicacion}'\n" if ubicacion else ""
@@ -1005,6 +1041,21 @@ def test_fallo_al_escribir_el_evento_en_continuar(tmp_path: Path, monkeypatch: p
     otra.cerrar()
 
 
+async def test_raiz_malformada_en_la_sesion_da_error_de_sesion(tmp_path: Path) -> None:
+    import dataclasses
+
+    dir_ses = tmp_path / "ses"
+    ea = estado_sesion(tmp_path, tmp_path / "A", dir_ses)
+    await turno(ea, "hola")
+    ruta = ea.sesion.ruta
+    ea.cerrar_sesion()
+    datos = dataclasses.replace(sesiones.leer(ruta), raiz="C:\\mal\x00raiz")
+    eb = estado_sesion(tmp_path, tmp_path / "B", dir_ses)
+    with pytest.raises(sesiones.ErrorSesion, match="privacidad"):
+        eb.reanudar(datos)
+    eb.cerrar_sesion()
+
+
 async def test_proyecto_invalido_en_la_raiz_de_la_sesion_impide_reanudar(tmp_path: Path) -> None:
     dir_ses = tmp_path / "ses"
     a, b = tmp_path / "A", tmp_path / "B"
@@ -1100,3 +1151,60 @@ def test_no_hay_otros_clientes_http() -> None:
             if patron in texto:
                 usos.append((archivo.relative_to(raiz).as_posix(), patron))
     assert sorted(usos) == [("proveedores/anthropic.py", "AsyncAnthropic("), ("proveedores/base.py", "AsyncClient(")]
+
+
+# --- defensas que las bibliotecas actuales no ejercitan (simuladas) ------------------------------
+
+
+class _UrlFalsa:
+    def __init__(self, host: str) -> None:
+        self.host = host
+
+
+@pytest.mark.parametrize(
+    ("conecta", "url", "esperado"),
+    [
+        ("127.0.0.1", "http://evil.com/", "nube"),  # httpx conectaría a una IP local que urlsplit no ve
+        ("localhost", "http://evil.com/", "nube"),  # nombres distintos
+        ("10.0.0.1", "http://127.0.0.1/", "nube"),  # IP distintas
+        ("LOCALHOST", "http://localhost/", "local"),  # mayúsculas
+        ("fe80::1%25eth0", "http://[fe80::1%eth0]/", "local"),  # la zona se ignora
+    ],
+)
+def test_clase_url_compara_el_host_de_httpx(monkeypatch: pytest.MonkeyPatch, conecta: str, url: str, esperado) -> None:
+    import panzuda.privacidad as priv
+
+    monkeypatch.setattr(priv.httpx, "URL", lambda _u: _UrlFalsa(conecta))
+    assert clase_url(url) == esperado
+
+
+def test_panzuda_archivo_tambien_si_lstat_dice_que_no_existe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """En Windows, lstat('.panzuda/privacidad.toml') con .panzuda archivo da FileNotFoundError."""
+    import panzuda.privacidad as priv
+
+    escribir(tmp_path / ".panzuda", "x")
+    original = priv.os.lstat
+
+    def lstat(ruta, *a, **k):
+        if Path(ruta).name == "privacidad.toml":
+            raise FileNotFoundError(2, "no existe", str(ruta))
+        return original(ruta, *a, **k)
+
+    monkeypatch.setattr(priv.os, "lstat", lstat)
+    with pytest.raises(ErrorConfig):
+        cargar_nivel_proyecto(tmp_path)
+
+
+def test_continuar_combina_con_lo_releido(tmp_path: Path) -> None:
+    from panzuda.mensajes import Mensaje
+
+    s = sesiones.Sesion.crear(tmp_path, None, lambda x: x, tmp_path / "ses", suelo="local", nivel="local")
+    s.guardar_historial([Mensaje("user", "hola")])
+    s.cerrar()
+    datos = sesiones.leer(s.ruta)
+    datos.suelo = "abierta"  # como si se hubiera leído antes de que otro proceso lo subiera
+    otra, releidos = sesiones.Sesion.continuar(datos, lambda x: x, suelo="abierta", nivel="abierta")
+    try:
+        assert otra.suelo == "local" and releidos.suelo == "local"
+    finally:
+        otra.cerrar()

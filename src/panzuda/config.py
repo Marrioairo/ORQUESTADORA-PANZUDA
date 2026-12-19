@@ -16,10 +16,13 @@ import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from panzuda.seguridad import es_loopback, host_de, is_secure_endpoint
+
+if TYPE_CHECKING:
+    from panzuda.privacidad import Privacidad
 
 TIPOS = ("openai", "ollama", "anthropic")
 TODOS = "*"  # en respaldo: todos los modelos declarados (F4.6 §2.1)
@@ -86,6 +89,8 @@ class Perfil:
     max_tokens: int = 64000
     pensamiento: str = "adaptativo"
     reintentos: int = 2
+    # Modo privado (F9 §2.1): "propia" (servidor tuyo que no es local) o "nube". "local" solo se deriva de la URL.
+    ubicacion: str | None = None
 
     def resolver_url(self, sobrescrita: str | None = None, entorno: Mapping[str, str] | None = None) -> str:
         """URL efectiva: /proveedor url > variable base_url_env > base_url (D8)."""
@@ -129,6 +134,8 @@ class Config:
     mcp: dict[str, Any] = field(default_factory=dict)  # [mcp.<servidor>] (F5.6)
     # Archivo de alcance que se carga al arrancar (F8 §2.8); relativo al directorio de config.toml.
     alcance: Path | None = None
+    # Nivel de privacidad compartido por todos los proveedores (F9 §2.4).
+    privacidad: Privacidad = field(default_factory=lambda: _privacidad_nueva())
 
     def cadena(self, principal: str) -> list[str]:
         """El principal y después ``respaldo`` con ``"*"`` expandido, sin duplicados (F4.6 §2.2)."""
@@ -161,6 +168,12 @@ class Config:
                 f"El perfil '{perfil.nombre}' necesita la variable {perfil.clave_env}, que está vacía o no existe."
             )
         return valor
+
+
+def _privacidad_nueva(nivel: str = "abierta", origen: str = "configuración") -> Privacidad:
+    from panzuda.privacidad import Privacidad
+
+    return Privacidad(nivel, origen)
 
 
 def validar_url(url: str, donde: str) -> None:
@@ -221,6 +234,10 @@ def _perfil_desde(nombre: str, datos: object) -> Perfil:
         f"reenviar_razonamiento debe ser uno de {MODOS_RAZONAMIENTO}.",
     )
     debe(bool(perfil.base_url or perfil.base_url_env) or perfil.tipo == "anthropic", "falta base_url o base_url_env.")
+    debe(
+        perfil.ubicacion in (None, "propia", "nube"),
+        'ubicacion debe ser "propia" o "nube" (lo local se deduce de la URL: no se puede declarar).',
+    )
     if perfil.tipo == "anthropic":
         _validar_anthropic(perfil, debe)
     debe(
@@ -320,6 +337,7 @@ def cargar(ruta: Path | None = None) -> Config:
         "herramientas_cli",
         "mcp",
         "alcance",
+        "privacidad",
     }
     desconocidas = set(datos) - conocidas
     if desconocidas:
@@ -360,6 +378,12 @@ def cargar(ruta: Path | None = None) -> Config:
         herramientas_cli=herramientas_cli,
         mcp=mcp,
     )
+    if "privacidad" in datos:
+        from panzuda.privacidad import NIVELES
+
+        if datos["privacidad"] not in NIVELES:
+            raise ErrorConfig(f"{ruta}: 'privacidad' debe ser uno de {', '.join(NIVELES)}.")
+        config.privacidad = _privacidad_nueva(datos["privacidad"], ruta.name)
     if "instrucciones_proyecto" in datos:
         if any("/" in n or "\\" in n or n in (".", "..") for n in listas["instrucciones_proyecto"]):
             raise ErrorConfig(f"{ruta}: 'instrucciones_proyecto' solo admite nombres de archivo, sin rutas.")
@@ -406,7 +430,8 @@ def cargar(ruta: Path | None = None) -> Config:
 
 _NOMBRE_ROL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _CLAVES_ROL = {"descripcion", "prompt", "herramientas", "modelo", "max_pasos", "respaldo"}
-_CLAVES_EXTERNO = {"descripcion", "externo", "entrada", "timeout_s", "entorno_pasar"}
+_CLAVES_EXTERNO = {"descripcion", "externo", "entrada", "timeout_s", "entorno_pasar", "ubicacion"}
+UBICACIONES_PROCESO = ("local", "propia", "nube")  # agentes externos y MCP (F9 §2.1)
 TIMEOUT_EXTERNO_DEFECTO = 600
 
 
@@ -473,6 +498,9 @@ def _agente_externo(nombre: str, tabla: dict[str, Any], perfiles: Mapping[str, P
             f"{donde}: un agente externo no puede ser una herramienta de red ({programa}): "
             "decláralo en [herramientas_cli] con red = true."
         )
+    ubicacion = tabla.get("ubicacion", "nube")
+    if ubicacion not in UBICACIONES_PROCESO:
+        raise ErrorConfig(f'{donde}: \'ubicacion\' debe ser "local", "propia" o "nube".')
     esperado = 1 if entrada == "argumento" else 0
     if len(usados) != esperado:
         raise ErrorConfig(
@@ -486,6 +514,7 @@ def _agente_externo(nombre: str, tabla: dict[str, Any], perfiles: Mapping[str, P
         "entrada": entrada,
         "timeout_s": timeout,
         "entorno_pasar": list(entorno),
+        "ubicacion": ubicacion,
     }
 
 

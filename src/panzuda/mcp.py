@@ -43,6 +43,7 @@ from panzuda.herramientas.ejecucion import (
     matar_arbol,
 )
 from panzuda.herramientas.rutas import Confinamiento
+from panzuda.privacidad import DESCRIPCION, Privacidad
 
 VERSION_CLIENTE = "2025-06-18"
 VERSIONES = frozenset({"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"})
@@ -81,6 +82,7 @@ _CLAVES = {
     "red",
     "objetivos",
     "cuerpo",
+    "ubicacion",
 }
 
 
@@ -103,6 +105,7 @@ class DeclaracionMcp:
     objetivos: frozenset[str] = frozenset()  # claves de argumentos que son objetivos
     red_declarada: bool = False  # si la config trae 'red' (aunque sea vacía)
     cuerpo: frozenset[str] = frozenset()  # claves con mensajes HTTP enteros: solo Host y destino (§6.9)
+    ubicacion: str = "nube"  # F9 §2.1: un proceso puede hablar con quien quiera; por defecto, nube
 
     def es_de_red(self, remota: str) -> bool:
         return any(fnmatchcase(remota, p) for p in self.red)
@@ -149,6 +152,9 @@ def leer_declaracion_mcp(
     if directorio is not None and (not isinstance(directorio, str) or not _es_absoluta(directorio, ES_WINDOWS)):
         raise ErrorPlantilla("'directorio' debe ser una ruta absoluta.")
     red, objetivos, cuerpo = _leer_red(tabla)
+    ubicacion = tabla.get("ubicacion", "nube")
+    if ubicacion not in ("local", "propia", "nube"):
+        raise ErrorPlantilla('\'ubicacion\' debe ser "local", "propia" o "nube".')
     return DeclaracionMcp(
         nombre=nombre,
         comando=tuple(comando),
@@ -164,6 +170,7 @@ def leer_declaracion_mcp(
         objetivos=frozenset(objetivos),
         red_declarada="red" in tabla,
         cuerpo=frozenset(cuerpo),
+        ubicacion=ubicacion,
     )
 
 
@@ -738,14 +745,29 @@ def texto_resultado(resultado: Any) -> str:
     return texto
 
 
+def mensaje_bloqueo_mcp(privacidad: Privacidad, decl: DeclaracionMcp) -> str:
+    return (
+        f"bloqueado por el modo privado «{privacidad.nivel}»: el servidor MCP '{decl.nombre}' es "
+        f'{DESCRIPCION[decl.ubicacion]}. Si es local, decláralo con ubicacion = "local" en [mcp.{decl.nombre}].'
+    )
+
+
 def _incluida(decl: DeclaracionMcp, nombre: str) -> bool:
     return any(fnmatchcase(nombre, p) for p in decl.incluir) and not any(fnmatchcase(nombre, p) for p in decl.excluir)
 
 
 def herramientas_mcp(
-    decl: DeclaracionMcp, cliente: ClienteMcp, remotas: list[dict[str, Any]], ocupados: set[str]
+    decl: DeclaracionMcp,
+    cliente: ClienteMcp,
+    remotas: list[dict[str, Any]],
+    ocupados: set[str],
+    *,
+    privacidad: Privacidad | None = None,
 ) -> tuple[list[Herramienta], list[str]]:
-    """Herramientas de panzuda para las remotas del servidor. ``ocupados``: nombres ya registrados."""
+    """Herramientas de panzuda para las remotas del servidor. ``ocupados``: nombres ya registrados.
+
+    ``privacidad``: si se da, cada llamada comprueba el nivel vigente (F9 §2.6). Producción siempre la pasa.
+    """
     s = decl.nombre
     salida: list[Herramienta] = []
     avisos: list[str] = []
@@ -778,14 +800,23 @@ def herramientas_mcp(
             continue
         descripcion = _limpiar(str(remota.get("description") or ""))[:MAX_DESCRIPCION]
         nombres.add(nombre)
-        salida.append(_herramienta(decl, cliente, t, nombre, f"[MCP {s}] {descripcion}".rstrip(), esquema))
+        descripcion = f"[MCP {s}] {descripcion}".rstrip()
+        salida.append(_herramienta(decl, cliente, t, nombre, descripcion, esquema, privacidad))
     return salida, avisos
 
 
 def _herramienta(
-    decl: DeclaracionMcp, cliente: ClienteMcp, remota: str, nombre: str, descripcion: str, esquema: dict[str, Any]
+    decl: DeclaracionMcp,
+    cliente: ClienteMcp,
+    remota: str,
+    nombre: str,
+    descripcion: str,
+    esquema: dict[str, Any],
+    privacidad: Privacidad | None = None,
 ) -> Herramienta:
     async def ejecutar(args: dict[str, Any], _ctx: Contexto) -> str:
+        if privacidad is not None and not privacidad.permite(decl.ubicacion):
+            raise ErrorHerramienta(mensaje_bloqueo_mcp(privacidad, decl))
         return texto_resultado(await cliente.llamar(remota, args))
 
     def vista_previa(args: dict[str, Any], _ctx: Contexto) -> str:

@@ -72,7 +72,7 @@ class ProveedorOpenAI(ProveedorHTTP):
     async def listar_modelos(self) -> list[str]:
         try:
             url, cabeceras = self._preparar()
-            async with self._cliente() as cliente:
+            async with self._cliente(url) as cliente:
                 r = await cliente.get(f"{url}/models", headers=cabeceras)
             if r.status_code != 200:
                 raise ErrorListado(self.error_de_estado(r.status_code, r.text))
@@ -104,7 +104,7 @@ class ProveedorOpenAI(ProveedorHTTP):
         cabeceras = {**cabeceras, "Accept": "text/event-stream"}
         try:
             async with (
-                self._cliente() as cliente,
+                self._cliente(url) as cliente,
                 cliente.stream("POST", f"{url}/chat/completions", json=cuerpo, headers=cabeceras) as r,
             ):
                 if r.status_code != 200:

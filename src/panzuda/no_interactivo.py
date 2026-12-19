@@ -21,7 +21,15 @@ EXIT_CANCELADO = 130
 
 # Errores que se arreglan cambiando la configuración o el proveedor, no reintentando la tarea (código 2).
 ERRORES_CONFIG = frozenset(
-    {"configuracion", "autenticacion", "sin_conexion", "modelo_no_existe", "sin_herramientas", "sin_saldo"}
+    {
+        "configuracion",
+        "autenticacion",
+        "sin_conexion",
+        "modelo_no_existe",
+        "sin_herramientas",
+        "sin_saldo",
+        "privacidad",
+    }
 )
 
 MOTIVO_DENEGADO = (

@@ -48,7 +48,7 @@ class ProveedorOllama(ProveedorHTTP):
     async def listar_modelos(self) -> list[str]:
         try:
             url, cabeceras = self._preparar()
-            async with self._cliente() as cliente:
+            async with self._cliente(url) as cliente:
                 r = await cliente.get(f"{url}/api/tags", headers=cabeceras)
             if r.status_code != 200:
                 raise ErrorListado(self.error_de_estado(r.status_code, r.text))
@@ -72,7 +72,7 @@ class ProveedorOllama(ProveedorHTTP):
             cuerpo["tools"] = herramientas_a_openai(herramientas)
         try:
             async with (
-                self._cliente() as cliente,
+                self._cliente(url) as cliente,
                 cliente.stream("POST", f"{url}/api/chat", json=cuerpo, headers=cabeceras) as r,
             ):
                 if r.status_code != 200:

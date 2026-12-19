@@ -19,7 +19,16 @@ from panzuda.proveedores.base import EsquemaHerramienta, Provider
 # Errores del proveedor, no de la tarea: otro proveedor puede resolverlos.
 # respuesta_invalida no salta: suele depender de la petición y se repetiría igual.
 TIPOS_QUE_SALTAN = frozenset(
-    {"sin_saldo", "autenticacion", "limite", "sin_conexion", "modelo_no_existe", "configuracion", "sin_herramientas"}
+    {
+        "sin_saldo",
+        "autenticacion",
+        "limite",
+        "sin_conexion",
+        "modelo_no_existe",
+        "configuracion",
+        "sin_herramientas",
+        "privacidad",  # F9 §2.5: permanente; se sigue con el siguiente eslabón
+    }
 )
 # Los únicos que pueden arreglarse solos con el tiempo: los demás no se repiten tras esperar (F4.6 §2.3).
 TIPOS_PASAJEROS = frozenset({"limite", "sin_conexion"})

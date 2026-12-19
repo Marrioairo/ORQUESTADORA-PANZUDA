@@ -88,7 +88,7 @@ Orden de restricción: `abierta` < `propia` < `local`.
   - Si existe pero no se puede leer, no es TOML válido, tiene claves desconocidas o un nivel inválido, panzuda **no arranca**. Es un error de configuración: código 2 en `-p` y mensaje con la ruta.
   - Esto es distinto de `permisos.toml`, que solo avisa. Aquí ignorar el archivo significaría bajar la protección en silencio.
   - Un `.panzuda/privacidad.toml` que sea un directorio u otra cosa que no sea un archivo regular también es un error.
-- **Dónde se lee:** en `cli.main`, después de `config.cargar()` y antes de crear `Estado`, desde la misma raíz que `Confinamiento` (por defecto, `Path.cwd()`). Se lee aunque no exista `config.toml`. `Config.privacidad` tiene un `default_factory` con nivel `abierta`, así que las pruebas que construyen `Config(...)` no cambian.
+- **Dónde se lee:** en `Estado.__init__`, justo después de crear `Confinamiento` y desde su misma raíz (por defecto, `Path.cwd()`). `cli.main` captura el `ErrorConfig` y sale con código 2. Así lo comparten el REPL, `-p` y las pruebas que crean `Estado` directamente. Se lee aunque no exista `config.toml`. `Config.privacidad` tiene un `default_factory` con nivel `abierta`, así que las pruebas que construyen `Config(...)` no cambian.
 - **Cómo se detecta el archivo:** primero `os.lstat(".panzuda")`. Si existe y no es un directorio (un archivo, un enlace simbólico), es un error en Linux y en Windows. Después, `os.lstat` del archivo. Solo `FileNotFoundError` (de `.panzuda/` o del archivo) cuenta como "no existe". Cualquier otro `OSError` (permisos, ELOOP), un enlace simbólico o algo que no sea `S_ISREG` es un error de configuración.
 - **Reanudar sesiones (`--resume ID`, `--resume`, `/sesion reanudar ID`):**
   - Nuevo evento de sesión: `{"tipo": "privacidad", "suelo": S, "nivel": N}`. Se escribe:
@@ -163,7 +163,7 @@ Orden de restricción: `abierta` < `propia` < `local`.
   - Si no está permitido, **no se inicia**: no se lanza el proceso, sus herramientas no se registran y se avisa.
   - Si el servidor ya está en marcha y ahora está bloqueado, `/mcp conectar` comprueba primero y no toca el que corre (ver el punto siguiente: al subir el nivel ya se cerró).
   - **Al subir el nivel**, ya sea con `/privacidad` o porque `/sesion reanudar` subió el suelo, un único método asíncrono, `Estado.aplicar_nivel()`, cierra los servidores MCP en marcha que dejan de estar permitidos **se cierran** (`_desconectar_mcp`) y se avisa. Un proceso vivo con `cwd` en el proyecto podría seguir leyéndolo por su cuenta.
-  - `herramientas_mcp` y `_herramienta` reciben la `Privacidad` compartida como parámetro por palabra clave, `privacidad: Privacidad | None = None` (`None` = sin comprobación, solo para las pruebas existentes de F5.6, que así no cambian: QA-02). El código de producción siempre la pasa, y `ejecutar` comprueba el nivel en cada llamada. y `ejecutar` comprueba el nivel en cada llamada. Así, si se sube el nivel en mitad de la sesión, la llamada a un servidor ya iniciado que deja de estar permitido devuelve el error al modelo sin escribir en el proceso. Esto vale también para los sub-agentes, que comparten el registro.
+  - `herramientas_mcp` y `_herramienta` reciben la `Privacidad` compartida como parámetro por palabra clave, `privacidad: Privacidad | None = None` (`None` = sin comprobación, solo para las pruebas existentes de F5.6, que así no cambian: QA-02). El código de producción siempre la pasa, y `ejecutar` comprueba el nivel en cada llamada. Así, si se sube el nivel en mitad de la sesión, la llamada a un servidor ya iniciado que deja de estar permitido devuelve el error al modelo sin escribir en el proceso. Esto vale también para los sub-agentes, que comparten el registro.
   - Si se baja el nivel, un servidor que no se inició se conecta con `/mcp conectar <servidor>`.
 
 ### 2.7 REPL, CLI e interfaz
@@ -191,6 +191,7 @@ Orden de restricción: `abierta` < `propia` < `local`.
 - **`ubicacion = "propia"` confía en el usuario:** cualquier URL que se ponga en ese perfil con `/proveedor url`, incluida una API pública por error, cuenta como `propia`.
 - **`169.254/16`** cuenta como `local`, e incluye el servicio de metadatos de las VM en la nube (`169.254.169.254`). Un modelo nunca debería apuntar ahí.
 - **Las redes privadas no siempre son tu red:** una VM en la nube con IP `10.x`, un túnel WireGuard en `10.x` hacia un VPS o las IPv6 de Tailscale (`fd7a:115c:a1e0::/48`, dentro de `fc00::/7`) cuentan como `local`. Las IPv4 de Tailscale (`100.64/10`) cuentan como `nube`: declara `ubicacion = "propia"`. Para un destino así, mejor `propia` o loopback.
+- **Credenciales implícitas del SDK de Anthropic:** si un perfil `anthropic` no tiene clave y el entorno trae federación de identidad (`ANTHROPIC_IDENTITY_TOKEN*` o un perfil de `ant auth login` con federación), el SDK canjea el token con un cliente HTTP propio que respeta los proxies del entorno. Sale un token, no contenido del proyecto. Con modo privado, pon la clave explícita en el perfil.
 - **Cambios del archivo del proyecto durante la sesión:** el nivel se lee al arrancar. Si un comando permitido borra `.panzuda/privacidad.toml`, la sesión en curso no baja, pero la siguiente sí. Es la misma limitación que tiene `permisos.toml`.
 
 ## 3. Pruebas (TDD: se escriben primero y en rojo)
@@ -293,6 +294,11 @@ Las pruebas 7, 8, 10–15 y 21 usan `crear_proveedor` real con `httpx.MockTransp
 
 Las pruebas existentes no se tocan (QA-02).
 
+Añadidas durante la implementación, para matar mutantes supervivientes:
+- `clase_url` compara el host de `httpx.URL` con el de `urlsplit` (si divergen, `nube`);
+- `.panzuda` como archivo se rechaza aunque `lstat` falle de otra forma (estilo Windows);
+- `Sesion.continuar` combina el suelo con lo releído del disco, no con lo que tenía en memoria.
+
 ## 4. Criterios de aceptación
 
 - Todas las pruebas pasan en 3.11 y 3.13, ruff está limpio y la CI está en verde en ubuntu y windows.
@@ -361,3 +367,20 @@ No hay Blocker ni Major. Se corrigieron estos Minor y Nit:
 | m6: telemetría OpenTelemetry del SDK | `open_telemetry=False` si el nivel no es `abierta`. |
 | m7: `/sesion reanudar` no cerraba los MCP | `Estado.aplicar_nivel()` común. Prueba 23. |
 | n1–n6 | Numeración, firma `None`, origen `sesión <id>`, `suelo_base` y `nivel_max` en `Privacidad`, orden de `reanudar`, línea en §2.9. |
+
+### 6.3 Resultado de mutaciones
+
+44 mutaciones aplicadas por script. Todas fallan salvo una, que es **equivalente**: quitar la exigencia de host ASCII en `clase_url`. Un host no ASCII nunca es igual a `localhost` ni se interpreta como IP, así que el resultado ya es `nube`. Se mantiene como defensa en profundidad.
+
+## 7. Revisión Goldfish de la diff (APTA)
+
+Sin Blocker ni Major. Correcciones:
+
+| Hallazgo | Corrección |
+|---|---|
+| Minor 1: el aviso y el bloqueo atribuían el nivel al origen del suelo | `Privacidad.origen_nivel` (`--privacidad`, `/privacidad`, archivo o sesión). Dos pruebas nuevas. |
+| Minor 2: canje de credenciales implícito del SDK de Anthropic | Documentado en §2.9. |
+| Minor 3: una `raiz` malformada (NUL) en la sesión lanzaba `ValueError` sin capturar | `ErrorSesion` en `_suelo_al_reanudar` y `ErrorConfig` en `_lstat`. Prueba nueva. |
+| Nit 5: frase repetida en §2.6 | Quitada. |
+| Nit 7: la prueba del cliente de Anthropic no lo cerraba | Ahora lo cierra. |
+| Nit 4 (evento `privacidad` doble al reanudar) y Nit 6 (TOCTOU de quien ya escribe en el proyecto) | Se aceptan: inofensivos. |

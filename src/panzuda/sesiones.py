@@ -271,6 +271,9 @@ class DatosSesion:
     uso: dict[str, list[int]] = field(default_factory=dict)  # modelo -> [entrada, salida]
     avisos: list[str] = field(default_factory=list)
     primer_mensaje: str = ""
+    # Modo privado (F9 §2.3): el más restrictivo de los registrados en la sesión.
+    suelo: str = "abierta"
+    nivel_max: str = "abierta"
 
 
 def _ahora() -> str:
@@ -298,10 +301,19 @@ class Sesion:
         self.bloqueo = Bloqueo(ruta)
         self._revisar_final = ruta.exists()
         self._inicio: dict[str, Any] | None = None
+        self._pendientes: list[dict[str, Any]] = []  # eventos que se escriben con el primer paso (F9 §2.3)
+        self.suelo = "abierta"  # se repite en mensajes y compactado si no es abierta (F9 §2.3)
 
     @classmethod
     def crear(
-        cls, raiz: Path, modelo: str | None, redactar: Callable[[str], str], directorio: Path | None = None
+        cls,
+        raiz: Path,
+        modelo: str | None,
+        redactar: Callable[[str], str],
+        directorio: Path | None = None,
+        *,
+        suelo: str | None = None,
+        nivel: str | None = None,
     ) -> Sesion:
         directorio = directorio or dir_sesiones()
         _crear_directorio(directorio)
@@ -313,18 +325,41 @@ class Sesion:
         sesion.bloqueo.tomar()
         # El archivo se crea con el primer paso (F4 §2.1): una sesión sin pasos no deja rastro.
         sesion._inicio = {"tipo": "inicio", "version": __version__, "raiz": str(raiz), "modelo": modelo}
+        if suelo is not None:
+            sesion.suelo = suelo
+            sesion._pendientes.append(_evento_privacidad(suelo, nivel or suelo))
         return sesion
 
     @classmethod
-    def continuar(cls, datos: DatosSesion, redactar: Callable[[str], str]) -> tuple[Sesion, DatosSesion]:
+    def continuar(
+        cls,
+        datos: DatosSesion,
+        redactar: Callable[[str], str],
+        *,
+        suelo: str | None = None,
+        nivel: str | None = None,
+    ) -> tuple[Sesion, DatosSesion]:
         """Bloquea y **después** vuelve a leer: otro proceso pudo escribir entre la lectura y el bloqueo.
 
-        Devuelve la sesión y los datos leídos bajo el bloqueo, que son los que hay que usar.
+        Devuelve la sesión y los datos leídos bajo el bloqueo, que son los que hay que usar. Con ``suelo``,
+        registra el evento de privacidad combinado con el de los datos releídos (F9 §2.3); si no se puede
+        escribir, no se reanuda.
         """
         sesion = cls(datos.ruta, redactar)
         sesion.bloqueo.tomar()
         try:
             datos = leer(datos.ruta)
+            if suelo is not None:
+                from panzuda.privacidad import mas_restrictivo
+
+                sesion.suelo = mas_restrictivo(suelo, datos.suelo)
+                nivel_max = mas_restrictivo(nivel or suelo, datos.nivel_max, sesion.suelo)
+                try:
+                    sesion._escribir(_evento_privacidad(sesion.suelo, nivel_max))
+                except OSError as e:
+                    raise ErrorSesion(
+                        f"no se pudo registrar el nivel de privacidad en la sesión ({e.strerror or e})"
+                    ) from None
         except BaseException:
             sesion.bloqueo.soltar()
             raise
@@ -339,7 +374,21 @@ class Sesion:
         if self._inicio is not None:
             inicio, self._inicio = self._inicio, None
             self._escribir(inicio)
+        while self._pendientes:
+            self._escribir(self._pendientes[0])
+            self._pendientes.pop(0)
+        if evento.get("tipo") in ("mensajes", "compactado") and self.suelo != "abierta":
+            evento = {**evento, "suelo": self.suelo}
         self._escribir(evento)
+
+    def registrar_privacidad(self, suelo: str, nivel: str) -> None:
+        """Sube el suelo o el nivel máximo registrados (F9 §2.3). Sin archivo aún, queda pendiente."""
+        self.suelo = suelo
+        evento = _evento_privacidad(suelo, nivel)
+        if self._inicio is not None:
+            self._pendientes = [e for e in self._pendientes if e.get("tipo") != "privacidad"] + [evento]
+            return
+        self._evento(evento)
 
     @property
     def existe(self) -> bool:
@@ -442,8 +491,28 @@ def leer(ruta: Path) -> DatosSesion:
     return datos
 
 
+def _evento_privacidad(suelo: str, nivel: str) -> dict[str, Any]:
+    return {"tipo": "privacidad", "suelo": suelo, "nivel": nivel}
+
+
+def _nivel_o_local(valor: object) -> str:
+    """Un nivel registrado inválido o ausente cuenta como ``local``: falla cerrado (F9 §2.3)."""
+    from panzuda.privacidad import NIVELES
+
+    return valor if isinstance(valor, str) and valor in NIVELES else "local"
+
+
+def _acumular_privacidad(datos: DatosSesion, suelo: object, nivel: object) -> None:
+    from panzuda.privacidad import mas_restrictivo
+
+    datos.suelo = mas_restrictivo(datos.suelo, _nivel_o_local(suelo))
+    datos.nivel_max = mas_restrictivo(datos.nivel_max, _nivel_o_local(nivel), datos.suelo)
+
+
 def _aplicar(datos: DatosSesion, evento: dict[str, Any]) -> None:
     tipo = evento.get("tipo")
+    if tipo in ("mensajes", "compactado") and "suelo" in evento:
+        _acumular_privacidad(datos, evento["suelo"], evento["suelo"])
     if tipo == "inicio":
         datos.raiz = _opcional(evento, "raiz")
         datos.modelo = _opcional(evento, "modelo")
@@ -463,6 +532,8 @@ def _aplicar(datos: DatosSesion, evento: dict[str, Any]) -> None:
                     break
     elif tipo == "modelo":
         datos.modelo = _texto(evento, "modelo")
+    elif tipo == "privacidad":
+        _acumular_privacidad(datos, evento.get("suelo"), evento.get("nivel"))
     elif tipo == "uso":
         _sumar_uso(datos, evento)
     elif tipo == "compactado":

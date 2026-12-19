@@ -19,6 +19,7 @@ from panzuda.herramientas.cli import entorno_pasado, resolver_programa, ruta_pat
 from panzuda.herramientas.ejecucion import ejecutar_proceso
 from panzuda.mensajes import Uso
 from panzuda.permisos import Decision
+from panzuda.privacidad import DESCRIPCION
 
 if TYPE_CHECKING:
     from panzuda.config import Config
@@ -46,6 +47,7 @@ class Rol:
     entrada: str = "stdin"
     timeout_s: int = 600
     entorno_pasar: tuple[str, ...] = ()
+    ubicacion: str = "nube"  # agente externo: clase para el modo privado (F9 §2.6)
 
 
 ROLES_PREDEFINIDOS: dict[str, Rol] = {
@@ -359,6 +361,7 @@ class Delegador:
 
     def _preparar_externo(self, rol: Rol, args: dict[str, Any], contexto: Contexto) -> _Externo:
         assert rol.externo is not None
+        self._comprobar_privacidad(rol)
         if "modelo" in args:
             raise ErrorHerramienta(f"el rol {rol.nombre} es externo: no admite el argumento 'modelo'.")
         if self._politica.modo == "solo_lectura":
@@ -389,6 +392,7 @@ class Delegador:
         if denegado:
             await self._esperar_pregunta()  # tampoco se pinta sobre la pregunta de un hermano (m3)
             raise ErrorHerramienta(denegado)
+        self._comprobar_privacidad(p.rol)  # el nivel pudo subir mientras se esperaba la confirmación
         return await self._lanzar_externo(p, contexto)
 
     async def _autorizar_externo(self, p: _Externo) -> str:
@@ -404,6 +408,15 @@ class Delegador:
             if not permitido:
                 return "Denegado por el usuario." + (f" Motivo: {motivo_usuario}" if motivo_usuario else "")
         return ""
+
+    def _comprobar_privacidad(self, rol: Rol) -> None:
+        privacidad = self.config.privacidad
+        if not privacidad.permite(rol.ubicacion):
+            raise ErrorHerramienta(
+                f"bloqueado por el modo privado «{privacidad.nivel}»: el agente externo '{rol.nombre}' es "
+                f'{DESCRIPCION[rol.ubicacion]}. Si es local, decláralo con ubicacion = "local" en '
+                f"[agentes.{rol.nombre}]."
+            )
 
     async def _lanzar_externo(self, p: _Externo, contexto: Contexto) -> str:
         rol = p.rol
