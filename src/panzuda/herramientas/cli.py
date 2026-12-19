@@ -1,0 +1,417 @@
+"""Herramientas CLI declarativas y programas externos (F5.5 §2.2-§2.4).
+
+Sin shell: el argv se construye elemento a elemento y cada valor queda dentro de su elemento. El
+programa se resuelve solo en directorios absolutos del PATH y nunca dentro del proyecto, para que el
+modelo no pueda plantar un ejecutable que sustituya al real.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
+
+from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
+from panzuda.herramientas.ejecucion import ejecutar_proceso, formatear_resultado
+from panzuda.herramientas.rutas import ES_WINDOWS, Confinamiento
+
+NOMBRE_MARCADOR = re.compile(r"[a-z_][a-z0-9_]*")
+NOMBRE_HERRAMIENTA = re.compile(r"[a-z][a-z0-9_]{0,39}")
+NOMBRE_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+EXTENSIONES_WINDOWS = (".exe", ".com")
+TIMEOUT_CLI_DEFECTO = 120
+TIMEOUT_MAX = 3600
+# Nombres que no puede tomar una herramienta CLI: las integradas, la sintética de los agentes
+# externos y las categorías (las reglas casan por nombre o por categoría).
+RESERVADOS = frozenset(
+    {
+        "leer_archivo",
+        "listar",
+        "buscar",
+        "editar",
+        "escribir_archivo",
+        "ejecutar_comando",
+        "delegar",
+        "agente_externo",
+        "lectura",
+        "escritura",
+        "ejecucion",
+    }
+)
+
+
+class ErrorPlantilla(ValueError):
+    """Declaración inválida; la config la convierte en ErrorConfig."""
+
+
+# --- Plantillas (§2.3) ---------------------------------------------------------------------
+
+
+def _trozos(texto: str) -> list[tuple[bool, str]]:
+    """Divide ``texto`` en literales y marcadores. ``{{`` y ``}}`` son llaves literales."""
+    trozos: list[tuple[bool, str]] = []
+    literal: list[str] = []
+    i = 0
+    while i < len(texto):
+        c = texto[i]
+        if c in "{}" and texto[i : i + 2] in ("{{", "}}"):
+            literal.append(c)
+            i += 2
+        elif c == "}":
+            raise ErrorPlantilla(f"llave '}}' suelta en {texto!r} (escribe '}}}}' para una literal).")
+        elif c == "{":
+            fin = texto.find("}", i)
+            nombre = texto[i + 1 : fin] if fin != -1 else ""
+            if fin == -1 or not NOMBRE_MARCADOR.fullmatch(nombre):
+                raise ErrorPlantilla(
+                    f"marcador inválido en {texto!r}: usa {{nombre}} con minúsculas, cifras y '_' "
+                    "(o '{{' para una llave literal)."
+                )
+            if literal:
+                trozos.append((False, "".join(literal)))
+                literal = []
+            trozos.append((True, nombre))
+            i = fin + 1
+        else:
+            literal.append(c)
+            i += 1
+    if literal:
+        trozos.append((False, "".join(literal)))
+    return trozos
+
+
+def marcadores(texto: str) -> list[str]:
+    return [valor for es_marcador, valor in _trozos(texto) if es_marcador]
+
+
+def sustituir(texto: str, valores: dict[str, str]) -> str:
+    """Sustituye los marcadores dentro del propio elemento; los valores no se vuelven a expandir."""
+    return "".join(valores[valor] if es_marcador else valor for es_marcador, valor in _trozos(texto))
+
+
+# --- Resolución del programa (§2.2 y §6.1 m-C, m-E) -------------------------------------------
+
+
+def _es_absoluta(ruta: str, windows: bool) -> bool:
+    return PureWindowsPath(ruta).is_absolute() if windows else PurePosixPath(ruta).is_absolute()
+
+
+def validar_programa(programa: str, windows: bool = ES_WINDOWS) -> None:
+    """``argv[0]`` declarado: un nombre sin separadores o una ruta absoluta; nunca .bat ni .cmd."""
+    if not programa.strip():
+        raise ErrorPlantilla("el programa está vacío.")
+    if "{" in programa or "}" in programa:
+        raise ErrorPlantilla(f"el programa {programa!r} no puede llevar marcadores.")
+    if programa.rstrip(". ").lower().endswith((".bat", ".cmd")):
+        raise ErrorPlantilla(
+            f"{programa!r}: no se admiten .bat ni .cmd (Windows los pasa por cmd.exe); declara el intérprete "
+            "y el script como argumentos."
+        )
+    con_separador = "/" in programa or "\\" in programa
+    if con_separador and not _es_absoluta(programa, windows):
+        raise ErrorPlantilla(f"{programa!r}: usa un nombre sin separadores o una ruta absoluta.")
+    if not windows:
+        return
+    if programa.endswith((".", " ")):
+        raise ErrorPlantilla(f"{programa!r}: no puede terminar en punto ni en espacio.")
+    if programa.startswith(("\\\\", "//")):
+        raise ErrorPlantilla(f"{programa!r}: no se admiten rutas UNC.")
+    sin_unidad = programa[2:] if con_separador and len(programa) >= 2 and programa[1] == ":" else programa
+    if ":" in sin_unidad:
+        raise ErrorPlantilla(f"{programa!r}: ':' solo se admite tras la letra de unidad de una ruta absoluta.")
+    if con_separador and not programa.lower().endswith(EXTENSIONES_WINDOWS):
+        raise ErrorPlantilla(f"{programa!r}: en Windows una ruta absoluta debe terminar en .exe o .com.")
+
+
+def candidatos(nombre: str, windows: bool = ES_WINDOWS) -> list[str]:
+    """Nombres de archivo que se prueban en cada directorio del PATH. En Windows solo .exe y .com."""
+    if not windows or nombre.lower().endswith(EXTENSIONES_WINDOWS):
+        return [nombre]
+    return [nombre + ext for ext in EXTENSIONES_WINDOWS]
+
+
+def _ejecutable(ruta: Path, windows: bool) -> bool:
+    return ruta.is_file() and (windows or os.access(ruta, os.X_OK))
+
+
+def resolver_programa(programa: str, *, path: str, raiz: Path, windows: bool = ES_WINDOWS) -> str:
+    """Ruta del programa que se ejecutará. Nunca dentro de ``raiz`` (comparando la ruta real)."""
+    confinamiento = Confinamiento(raiz, windows)
+    if _es_absoluta(programa, windows):
+        ruta = Path(programa)
+        if not _ejecutable(ruta, windows):
+            raise ErrorHerramienta(f"no se encontró el programa '{programa}' (o no es ejecutable).")
+        if confinamiento.contiene(ruta.resolve()):
+            raise ErrorHerramienta(
+                f"el programa '{programa}' está dentro del directorio de trabajo, donde el modelo puede escribir; "
+                "instálalo fuera del proyecto."
+            )
+        return str(ruta)
+    saltados = []
+    for entrada in path.split(";" if windows else ":"):
+        if not entrada or not _es_absoluta(entrada, windows):
+            continue  # ni el directorio actual ni entradas relativas (B1)
+        for nombre in candidatos(programa, windows):
+            ruta = Path(entrada) / nombre
+            if not _ejecutable(ruta, windows):
+                continue
+            if confinamiento.contiene(ruta.resolve()):
+                saltados.append(str(ruta))  # dentro del directorio de trabajo: se salta y se sigue (m-C)
+                continue
+            return str(ruta)
+    detalle = (
+        f"; se ignoró {', '.join(saltados)} porque está dentro del directorio de trabajo, donde el modelo puede "
+        "escribir (arranca panzuda en el proyecto o instala el programa fuera)"
+        if saltados
+        else ""
+    )
+    raise ErrorHerramienta(
+        f"no se encontró el programa '{programa}' en el PATH (solo directorios absolutos, fuera del proyecto)"
+        + detalle
+        + "."
+    )
+
+
+def ruta_path() -> str:
+    return os.environ.get("PATH", "")
+
+
+def entorno_pasado(nombres: tuple[str, ...]) -> dict[str, str]:
+    return {n: os.environ[n] for n in nombres if n in os.environ}
+
+
+# --- Herramientas CLI declarativas (§2.4) -----------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParametroCli:
+    nombre: str
+    descripcion: str = ""
+    tipo: str = "texto"  # "texto" | "entero"
+    patron: str | None = None
+    minimo: int | None = None
+    maximo: int | None = None
+    defecto: str | int | None = None
+    guion: bool = False
+
+    def esquema(self) -> dict[str, Any]:
+        e: dict[str, Any] = {"type": "string" if self.tipo == "texto" else "integer"}
+        if self.descripcion:
+            e["description"] = self.descripcion
+        if self.patron is not None:
+            # En JSON Schema, pattern busca; anclado equivale a fullmatch. Sin guion, el valor no puede
+            # empezar por '-': así validar lo rechaza antes de la política y no se pregunta (m1).
+            inicio = "^" if self.guion else "^(?!-)"
+            e["pattern"] = f"{inicio}(?:{self.patron})$"
+        if self.minimo is not None:
+            e["minimum"] = self.minimo
+        if self.maximo is not None:
+            e["maximum"] = self.maximo
+        return e
+
+    def normalizar(self, valor: object) -> str:
+        """Comprueba el valor como defensa (validar ya lo hizo) y lo convierte en texto."""
+        if self.tipo == "entero":
+            entero_float = isinstance(valor, float) and valor.is_integer()
+            if isinstance(valor, bool) or not (isinstance(valor, int) or entero_float):
+                raise ErrorHerramienta(f"'{self.nombre}' debe ser un entero.")
+            n = int(valor)  # type: ignore[arg-type]
+            if (self.minimo is not None and n < self.minimo) or (self.maximo is not None and n > self.maximo):
+                raise ErrorHerramienta(f"'{self.nombre}' está fuera de rango.")
+            return str(n)
+        if not isinstance(valor, str):
+            raise ErrorHerramienta(f"'{self.nombre}' debe ser un texto.")
+        if self.patron is None or not re.fullmatch(self.patron, valor):
+            raise ErrorHerramienta(f"'{self.nombre}' no cumple el patrón permitido.")
+        if valor.startswith("-") and not self.guion:
+            raise ErrorHerramienta(f"'{self.nombre}' no puede empezar por guion (evita inyectar opciones).")
+        if "\0" in valor:
+            raise ErrorHerramienta(f"'{self.nombre}' contiene un carácter nulo.")
+        return valor
+
+
+@dataclass(frozen=True)
+class DeclaracionCli:
+    nombre: str
+    descripcion: str
+    comando: tuple[str, ...]
+    timeout_s: int = TIMEOUT_CLI_DEFECTO
+    parametros: dict[str, ParametroCli] = field(default_factory=dict)
+    entorno_pasar: tuple[str, ...] = ()
+
+    def construir_argv(self, args: dict[str, Any]) -> list[str]:
+        """Única función que arma el argv: alimenta comando, vista previa y ejecución (§2.3)."""
+        valores: dict[str, str] = {}
+        for nombre, p in self.parametros.items():
+            if nombre in args:
+                valores[nombre] = p.normalizar(args[nombre])
+            elif p.defecto is not None:
+                valores[nombre] = p.normalizar(p.defecto)
+            else:
+                raise ErrorHerramienta(f"falta el parámetro '{nombre}'.")
+        return [self.comando[0], *(sustituir(e, valores) for e in self.comando[1:])]
+
+    def esquema(self) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {n: p.esquema() for n, p in self.parametros.items()},
+            "required": [n for n, p in self.parametros.items() if p.defecto is None],
+            "additionalProperties": False,
+        }
+
+
+_CLAVES_CLI = {"descripcion", "comando", "timeout_s", "parametros", "entorno_pasar"}
+_CLAVES_PARAMETRO = {"descripcion", "tipo", "patron", "minimo", "maximo", "defecto", "guion"}
+
+
+def _entero(valor: object) -> bool:
+    return isinstance(valor, int) and not isinstance(valor, bool)
+
+
+def leer_timeout(tabla: dict[str, Any], defecto: int) -> int:
+    valor = tabla.get("timeout_s", defecto)
+    if not _entero(valor) or not 1 <= valor <= TIMEOUT_MAX:
+        raise ErrorPlantilla(f"'timeout_s' debe ser un entero entre 1 y {TIMEOUT_MAX}.")
+    return int(valor)
+
+
+def leer_entorno_pasar(tabla: dict[str, Any], protegidas: frozenset[str]) -> tuple[str, ...]:
+    """Nombres exactos; nunca los protegidos de panzuda, comparando sin mayúsculas (§2.5, m-F)."""
+    valor = tabla.get("entorno_pasar", [])
+    if not isinstance(valor, list) or not all(isinstance(n, str) and NOMBRE_VARIABLE.fullmatch(n) for n in valor):
+        raise ErrorPlantilla("'entorno_pasar' debe ser una lista de nombres exactos de variables (sin comodines).")
+    prohibidas = {p.casefold() for p in protegidas}
+    for nombre in valor:
+        if nombre.casefold() in prohibidas:
+            raise ErrorPlantilla(f"'entorno_pasar' no puede incluir {nombre!r}: es una clave o URL de panzuda.")
+    return tuple(valor)
+
+
+def leer_argv(valor: object, clave: str) -> tuple[str, ...]:
+    if not isinstance(valor, list) or not valor or not all(isinstance(e, str) for e in valor):
+        raise ErrorPlantilla(f"'{clave}' debe ser una lista no vacía de textos.")
+    validar_programa(valor[0])
+    for elemento in valor[1:]:
+        marcadores(elemento)  # valida la sintaxis
+    return tuple(valor)
+
+
+def _parametro(nombre: str, tabla: object) -> ParametroCli:
+    if not NOMBRE_MARCADOR.fullmatch(nombre):
+        raise ErrorPlantilla(f"parámetro {nombre!r}: usa minúsculas, cifras y '_'.")
+    if not isinstance(tabla, dict):
+        raise ErrorPlantilla(f"parámetro {nombre!r}: debe ser una tabla.")
+    desconocidas = set(tabla) - _CLAVES_PARAMETRO
+    if desconocidas:
+        raise ErrorPlantilla(f"parámetro {nombre!r}: claves desconocidas {sorted(desconocidas)}.")
+    tipo = tabla.get("tipo", "texto")
+    descripcion = tabla.get("descripcion", "")
+    if not isinstance(descripcion, str):
+        raise ErrorPlantilla(f"parámetro {nombre!r}: 'descripcion' debe ser un texto.")
+    if tipo == "texto":
+        if "minimo" in tabla or "maximo" in tabla:
+            raise ErrorPlantilla(f"parámetro {nombre!r}: 'minimo' y 'maximo' son para enteros.")
+        patron = tabla.get("patron")
+        if not isinstance(patron, str) or not patron:
+            raise ErrorPlantilla(f"parámetro {nombre!r}: un texto necesita 'patron' (lista blanca).")
+        try:
+            re.compile(patron)
+        except re.error as e:
+            raise ErrorPlantilla(f"parámetro {nombre!r}: patrón inválido ({e}).") from None
+        guion = tabla.get("guion", False)
+        if not isinstance(guion, bool):
+            raise ErrorPlantilla(f"parámetro {nombre!r}: 'guion' debe ser true o false.")
+        p = ParametroCli(nombre, descripcion, "texto", patron=patron, guion=guion, defecto=tabla.get("defecto"))
+    elif tipo == "entero":
+        if "patron" in tabla or "guion" in tabla:
+            raise ErrorPlantilla(f"parámetro {nombre!r}: 'patron' y 'guion' son para textos.")
+        for clave in ("minimo", "maximo"):
+            if clave in tabla and not _entero(tabla[clave]):
+                raise ErrorPlantilla(f"parámetro {nombre!r}: '{clave}' debe ser un entero.")
+        p = ParametroCli(
+            nombre,
+            descripcion,
+            "entero",
+            minimo=tabla.get("minimo"),
+            maximo=tabla.get("maximo"),
+            defecto=tabla.get("defecto"),
+        )
+    else:
+        raise ErrorPlantilla(f'parámetro {nombre!r}: \'tipo\' debe ser "texto" o "entero".')
+    if p.defecto is not None:
+        try:
+            p.normalizar(p.defecto)
+        except ErrorHerramienta as e:
+            raise ErrorPlantilla(f"parámetro {nombre!r}: 'defecto' no es válido: {e}") from None
+    return p
+
+
+def leer_declaracion(nombre: str, tabla: object, protegidas: frozenset[str]) -> DeclaracionCli:
+    """Valida ``[herramientas_cli.<nombre>]``. Lanza ErrorPlantilla con un mensaje para el usuario."""
+    if not NOMBRE_HERRAMIENTA.fullmatch(nombre):
+        raise ErrorPlantilla("el nombre debe empezar por minúscula y usar minúsculas, cifras y '_' (máx. 40).")
+    if nombre in RESERVADOS:
+        raise ErrorPlantilla(f"{nombre!r} es un nombre reservado (herramienta integrada o categoría).")
+    if not isinstance(tabla, dict):
+        raise ErrorPlantilla("debe ser una tabla.")
+    desconocidas = set(tabla) - _CLAVES_CLI
+    if desconocidas:
+        raise ErrorPlantilla(f"claves desconocidas {sorted(desconocidas)}.")
+    descripcion = tabla.get("descripcion")
+    if not isinstance(descripcion, str) or not descripcion.strip():
+        raise ErrorPlantilla("'descripcion' es obligatoria.")
+    comando = leer_argv(tabla.get("comando"), "comando")
+    crudos = tabla.get("parametros", {})
+    if not isinstance(crudos, dict):
+        raise ErrorPlantilla("'parametros' debe ser una tabla.")
+    parametros = {n: _parametro(n, t) for n, t in crudos.items()}
+    usados = {m for e in comando[1:] for m in marcadores(e)}
+    if usados - set(parametros):
+        raise ErrorPlantilla(f"marcadores sin parámetro declarado: {sorted(usados - set(parametros))}.")
+    if set(parametros) - usados:
+        raise ErrorPlantilla(f"parámetros que no usa el comando: {sorted(set(parametros) - usados)}.")
+    return DeclaracionCli(
+        nombre=nombre,
+        descripcion=descripcion,
+        comando=comando,
+        timeout_s=leer_timeout(tabla, TIMEOUT_CLI_DEFECTO),
+        parametros=parametros,
+        entorno_pasar=leer_entorno_pasar(tabla, protegidas),
+    )
+
+
+def herramienta_cli(decl: DeclaracionCli) -> Herramienta:
+    def comando(args: dict[str, Any]) -> str | None:
+        try:
+            return shlex.join(decl.construir_argv(args))
+        except ErrorHerramienta:
+            return shlex.join(decl.comando)  # validar ya lo rechazó; defensa: la plantilla
+
+    # La vista previa y la ejecución resuelven el programa por separado. Las dos excluyen el proyecto, así
+    # que solo podría cambiar si alguien escribe fuera de él entre ambas (TOCTOU aceptado, spec §6.1 m-D).
+    def vista_previa(args: dict[str, Any], ctx: Contexto) -> str:
+        try:
+            ruta = resolver_programa(decl.comando[0], path=ruta_path(), raiz=ctx.confinamiento.raiz)
+        except ErrorHerramienta as e:
+            ruta = f"(no disponible: {e})"
+        return f"$ {comando(args)}\nprograma: {ruta}"
+
+    async def ejecutar(args: dict[str, Any], ctx: Contexto) -> str:
+        argv = decl.construir_argv(args)
+        argv[0] = resolver_programa(argv[0], path=ruta_path(), raiz=ctx.confinamiento.raiz)
+        r = await ejecutar_proceso(argv, ctx, decl.timeout_s, entorno_extra=entorno_pasado(decl.entorno_pasar))
+        return formatear_resultado(r, decl.timeout_s)
+
+    return Herramienta(
+        nombre=decl.nombre,
+        descripcion=decl.descripcion,
+        parametros=decl.esquema(),
+        categoria="ejecucion",
+        ejecutar=ejecutar,
+        comando=comando,
+        vista_previa=vista_previa,
+        origen="cli",
+    )

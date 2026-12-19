@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
+import errno
+import locale
 import os
 import shutil
 import signal
 import subprocess
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
 
@@ -90,6 +94,39 @@ def matar_arbol(proc: asyncio.subprocess.Process) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
 
 
+def _es_utf8(datos: bytes, *, cortado_inicio: bool = False, cortado_fin: bool = False) -> bool:
+    """UTF-8 válido, tolerando un carácter cortado solo en los bordes donde se recortó la salida."""
+    inicio = 0
+    if cortado_inicio:
+        while inicio < min(3, len(datos)) and 0x80 <= datos[inicio] <= 0xBF:
+            inicio += 1  # bytes de continuación: el carácter empezó antes del corte
+    try:
+        codecs.getincrementaldecoder("utf-8")().decode(datos[inicio:], final=not cortado_fin)
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def decodificar(
+    datos: bytes, alternativa: str | None = None, *, cortado_inicio: bool = False, cortado_fin: bool = False
+) -> str:
+    """UTF-8; si no lo es, la codificación ``alternativa`` (la local: cp1252 en muchos Windows).
+
+    En Windows, muchos programas (Python incluido) escriben en un tubo con la codificación local.
+    Si la salida ya contiene caracteres UTF-8 multibyte válidos, es UTF-8 con algún byte suelto:
+    se reemplaza ese byte en lugar de convertir todo el texto en mojibake.
+    """
+    utf8 = datos.decode("utf-8", errors="replace")
+    if not alternativa or _es_utf8(datos, cortado_inicio=cortado_inicio, cortado_fin=cortado_fin):
+        return utf8
+    if any(c > "\x7f" and c != "\ufffd" for c in utf8):
+        return utf8
+    try:
+        return datos.decode(alternativa)
+    except (UnicodeDecodeError, LookupError):
+        return utf8
+
+
 class _Salida:
     """Acumula la salida conservando cabeza y cola, sin límite de memoria."""
 
@@ -110,22 +147,53 @@ class _Salida:
             del self.cola[:exceso]
 
     def texto(self) -> str:
-        def dec(b: bytes) -> str:
-            return b.decode("utf-8", errors="replace").replace("\r\n", "\n")
+        alternativa = locale.getpreferredencoding(False)
+
+        def dec(b: bytes, inicio: bool = False, fin: bool = False) -> str:
+            texto = decodificar(b, alternativa, cortado_inicio=inicio, cortado_fin=fin)
+            return texto.replace("\r\n", "\n")
 
         if self.omitidos:
             aviso = f"\n[… omitidos {self.omitidos} bytes de salida …]\n"
-            return dec(bytes(self.cabeza)) + aviso + dec(bytes(self.cola))
+            return dec(bytes(self.cabeza), fin=True) + aviso + dec(bytes(self.cola), inicio=True)
         return dec(bytes(self.cabeza + self.cola))
 
 
-async def _ejecutar_comando(args: dict[str, Any], ctx: Contexto) -> str:
-    comando: str = args["comando"]
-    if not comando.strip():
-        raise ErrorHerramienta("el comando está vacío.")
-    timeout = int(args.get("timeout_s") or TIMEOUT_DEFECTO)
+@dataclass
+class ResultadoProceso:
+    codigo: int | None
+    salida: str
+    errores: str
+    agotado: bool
+
+
+def _error_lanzamiento(e: Exception) -> ErrorHerramienta:
+    if isinstance(e, ValueError) and "null" in str(e).lower():
+        return ErrorHerramienta("un argumento contiene un carácter nulo (\\0).")
+    if isinstance(e, OSError) and (e.errno == errno.E2BIG or getattr(e, "winerror", None) == 206):
+        return ErrorHerramienta("la línea de órdenes es demasiado larga; usa la entrada estándar.")
+    if isinstance(e, FileNotFoundError):
+        return ErrorHerramienta(f"no se encontró el programa o el directorio de trabajo ({e.filename}).")
+    return ErrorHerramienta(f"no se pudo lanzar el programa: {e}")
+
+
+async def ejecutar_proceso(
+    argv: list[str],
+    ctx: Contexto,
+    timeout_s: int,
+    *,
+    entrada: bytes | None = None,
+    separar_stderr: bool = False,
+    entorno_extra: Mapping[str, str] | None = None,
+) -> ResultadoProceso:
+    """Ejecuta ``argv`` sin shell (F5.5 §2.1): entorno filtrado, cwd en la raíz y árbol matado.
+
+    ``entrada`` se escribe en stdin desde una tarea concurrente con la lectura, para no bloquearse si
+    el programa escribe antes de leer. ``entorno_extra`` se añade después del filtrado.
+    """
     patrones = (*ENTORNO_EXCLUIR_DEFECTO, *ctx.entorno_patrones)  # la configuración solo añade
     entorno = entorno_filtrado(os.environ, ctx.entorno_nombres, patrones)
+    entorno.update(entorno_extra or {})
     extra: dict[str, Any] = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
         if ES_WINDOWS
@@ -133,65 +201,100 @@ async def _ejecutar_comando(args: dict[str, Any], ctx: Contexto) -> str:
     )
     try:
         proc = await asyncio.create_subprocess_exec(
-            *argumentos_shell(comando),
-            stdin=subprocess.DEVNULL,
+            *argv,
+            stdin=subprocess.DEVNULL if entrada is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE if separar_stderr else subprocess.STDOUT,
             cwd=str(ctx.confinamiento.raiz),
             env=entorno,
             **extra,
         )
-    except FileNotFoundError as e:
-        raise ErrorHerramienta(f"no se encontró el shell ({e.filename}).") from None
+    except (ValueError, OSError) as e:
+        raise _error_lanzamiento(e) from None
 
-    salida = _Salida()
-    assert proc.stdout is not None
-    stdout = proc.stdout
+    salida, errores = _Salida(), _Salida()
 
-    async def leer() -> None:
-        while datos := await stdout.read(65536):
-            salida.agregar(datos)
+    async def leer(flujo: asyncio.StreamReader, destino: _Salida) -> None:
+        while datos := await flujo.read(65536):
+            destino.agregar(datos)
+
+    async def escribir(datos: bytes) -> None:
+        assert proc.stdin is not None
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            proc.stdin.write(datos)
+            await proc.stdin.drain()
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError, OSError):
+            proc.stdin.close()
 
     async def salir() -> None:
         # No se usa proc.wait(): en Python 3.11 no vuelve hasta que se cierran los tubos, y un
-        # proceso en segundo plano puede heredarlos. returncode se fija en cuanto el shell termina.
+        # proceso en segundo plano puede heredarlos. returncode se fija en cuanto el programa termina.
         while proc.returncode is None:
             await asyncio.sleep(0.05)
 
-    lector = asyncio.ensure_future(leer())
+    assert proc.stdout is not None
+    lectores = [asyncio.ensure_future(leer(proc.stdout, salida))]
+    if proc.stderr is not None:
+        lectores.append(asyncio.ensure_future(leer(proc.stderr, errores)))
+    escritor = asyncio.ensure_future(escribir(entrada)) if entrada is not None else None
+    tareas = [*lectores, *([escritor] if escritor else [])]
+    lectura = asyncio.gather(*lectores)
     agotado = False
     try:
         try:
-            await asyncio.wait_for(salir(), timeout)
+            await asyncio.wait_for(salir(), timeout_s)
         except TimeoutError:
             agotado = True
             matar_arbol(proc)
             await asyncio.wait_for(salir(), 10)
         # Un proceso en segundo plano puede heredar la salida y mantener el tubo abierto.
         try:
-            await asyncio.wait_for(asyncio.shield(lector), GRACIA_CIERRE_S)
+            await asyncio.wait_for(asyncio.shield(lectura), GRACIA_CIERRE_S)
         except TimeoutError:
             matar_arbol(proc)
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(lector), GRACIA_CIERRE_S)
+                await asyncio.wait_for(asyncio.shield(lectura), GRACIA_CIERRE_S)
     except asyncio.CancelledError:
         matar_arbol(proc)  # Ctrl+C: no deja procesos huérfanos
         raise
     finally:
         if not ES_WINDOWS:
             matar_arbol(proc)  # restos en segundo plano del mismo grupo
-        if not lector.done():
-            lector.cancel()
+        for tarea in tareas:
+            if not tarea.done():
+                tarea.cancel()
+        if not lectura.done():
+            lectura.cancel()
+        # Sin suprimir CancelledError: un Ctrl+C que llegue aquí no se pierde (m5).
+        await asyncio.gather(*tareas, return_exceptions=True)
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, OSError):
                 proc.kill()
 
-    texto = salida.texto().rstrip("\n")
-    if agotado:
+    return ResultadoProceso(proc.returncode, salida.texto().rstrip("\n"), errores.texto().rstrip("\n"), agotado)
+
+
+async def _ejecutar_comando(args: dict[str, Any], ctx: Contexto) -> str:
+    comando: str = args["comando"]
+    if not comando.strip():
+        raise ErrorHerramienta("el comando está vacío.")
+    timeout = int(args.get("timeout_s") or TIMEOUT_DEFECTO)
+    try:
+        r = await ejecutar_proceso(argumentos_shell(comando), ctx, timeout)
+    except ErrorHerramienta as e:
+        if "no se encontró el programa" in str(e):
+            raise ErrorHerramienta(str(e).replace("el programa", "el shell")) from None
+        raise
+    return formatear_resultado(r, timeout)
+
+
+def formatear_resultado(r: ResultadoProceso, timeout: int) -> str:
+    """Cabecera con el código (o el tiempo agotado) y la salida, como ejecutar_comando."""
+    if r.agotado:
         cabecera = f"Tiempo agotado tras {timeout} s; el proceso se mató."
     else:
-        cabecera = f"Código de salida: {proc.returncode}."
-    return cabecera + ("\n" + texto if texto else "\n(sin salida)")
+        cabecera = f"Código de salida: {r.codigo}."
+    return cabecera + ("\n" + r.salida if r.salida else "\n(sin salida)")
 
 
 EJECUTAR_COMANDO = Herramienta(

@@ -1,11 +1,12 @@
 """Validador mínimo del subconjunto de JSON Schema que usan las herramientas (spec §2.1).
 
 Soporta: type (object, string, integer, number, boolean, array), properties, required, enum,
-items, minimum, maximum y additionalProperties=false.
+items, minimum, maximum, pattern (con re.fullmatch; F5.5) y additionalProperties=false.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 _TIPOS: dict[str, tuple[type, ...]] = {
@@ -33,6 +34,8 @@ def validar(esquema: dict[str, Any], valor: Any, ruta: str = "argumentos") -> li
             return [f"{ruta}: se esperaba {tipo}, llegó {type(valor).__name__}"]
     if "enum" in esquema and valor not in esquema["enum"]:
         errores.append(f"{ruta}: debe ser uno de {esquema['enum']}")
+    if isinstance(valor, str) and "pattern" in esquema and not re.fullmatch(esquema["pattern"], valor):
+        errores.append(f"{ruta}: no cumple el patrón permitido")
     if isinstance(valor, int | float) and not isinstance(valor, bool):
         if "minimum" in esquema and valor < esquema["minimum"]:
             errores.append(f"{ruta}: debe ser >= {esquema['minimum']}")

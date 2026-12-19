@@ -7,6 +7,7 @@ su modelo y sus herramientas. Todas sus acciones pasan por la misma política de
 from __future__ import annotations
 
 import asyncio
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -14,7 +15,10 @@ from typing import TYPE_CHECKING, Any
 from panzuda.config import ErrorConfig, separar_modelo
 from panzuda.conversacion import Confirmador, Conversacion, OpcionesAgente
 from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta, Registro
+from panzuda.herramientas.cli import entorno_pasado, resolver_programa, ruta_path, sustituir
+from panzuda.herramientas.ejecucion import ejecutar_proceso
 from panzuda.mensajes import Uso
+from panzuda.permisos import Decision
 
 if TYPE_CHECKING:
     from panzuda.config import Config
@@ -23,6 +27,9 @@ if TYPE_CHECKING:
 
 CATEGORIAS_ROL = ("lectura", "escritura", "ejecucion")
 MAX_PARALELO = 4
+# Por encima, el brief en un argumento choca con el límite de la línea de órdenes de Windows (F5.5 §2.6).
+MAX_BRIEF_ARGUMENTO = 30_000
+VISTA_BRIEF = 500
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,11 @@ class Rol:
     modelo: str | None = None  # "perfil:modelo"; None = el modelo activo del principal
     max_pasos: int = 25
     respaldo: bool | None = None  # None: con respaldo solo si no fija modelo (§2.3)
+    # Agente externo (F5.5 §2.6): un programa en lugar de un modelo. El brief va por stdin o en {brief}.
+    externo: tuple[str, ...] | None = None
+    entrada: str = "stdin"
+    timeout_s: int = 600
+    entorno_pasar: tuple[str, ...] = ()
 
 
 ROLES_PREDEFINIDOS: dict[str, Rol] = {
@@ -72,6 +84,10 @@ def roles(config: Config) -> dict[str, Rol]:
         valores: dict[str, Any] = dict(campos)
         if "herramientas" in valores:
             valores["categorias"] = tuple(valores.pop("herramientas"))
+        if "externo" in valores:
+            valores["externo"] = tuple(valores["externo"])
+            valores["entorno_pasar"] = tuple(valores.get("entorno_pasar", ()))
+            valores.setdefault("prompt", "")
         base = tabla.get(nombre)
         tabla[nombre] = replace(base, **valores) if base else Rol(nombre=nombre, **valores)
     return tabla
@@ -84,6 +100,7 @@ def roles(config: Config) -> dict[str, Rol]:
 class InicioSubagente:
     rol: str
     etiqueta: str
+    externo: bool = False  # agente externo por CLI (F5.5): sin modelo ni pasos
 
 
 @dataclass
@@ -100,6 +117,7 @@ class FinSubagente:
     ok: bool
     pasos: int
     uso: Uso | None
+    externo: bool = False
 
 
 @dataclass
@@ -113,6 +131,17 @@ class _Preparado:
     activa: list[str]  # etiqueta del eslabón que responde; cambia con un salto de respaldo
     proveedor: Provider | None = None
     modelo: str = ""
+
+
+@dataclass
+class _Externo:
+    """Agente externo listo para ejecutar: argv con la ruta ya resuelta y la herramienta sintética."""
+
+    rol: Rol
+    argv: list[str]
+    entrada: bytes | None
+    herramienta: Herramienta
+    args: dict[str, Any]
 
 
 # (etiqueta, con_respaldo, al_cambiar) -> (proveedor, modelo)
@@ -148,13 +177,22 @@ class Delegador:
         # Ctrl+C en una confirmación: las que esperaban el lock no llegan a preguntar (se cancelan).
         self._cancelando = False
         self._activos = 0
+        # Herramienta sintética de cada agente externo pendiente de confirmar: (rol, brief) -> herramienta.
+        self._en_curso: dict[tuple[str, str], Herramienta] = {}
+
+    @property
+    def registro_base(self) -> Registro:
+        """Herramientas que pueden recibir los sub-agentes (integradas y CLI, sin delegar)."""
+        return self._registro_base
 
     # --- Herramienta ------------------------------------------------------------------
 
     def herramienta(self) -> Herramienta:
         tabla = roles(self.config)
         lineas = "\n".join(
-            f"- {r.nombre} ({', '.join(r.categorias) or 'sin herramientas'}): {r.descripcion}" for r in tabla.values()
+            f"- {r.nombre} ({'externo' if r.externo else ', '.join(r.categorias) or 'sin herramientas'}): "
+            f"{r.descripcion}"
+            for r in tabla.values()
         )
         propiedades: dict[str, Any] = {
             "rol": {"type": "string", "enum": list(tabla), "description": "Rol del sub-agente."},
@@ -188,10 +226,15 @@ class Delegador:
     async def ejecutar(self, args: dict[str, Any], contexto: Contexto) -> str:
         # Validar y preparar ANTES del semáforo: todas las llamadas del paso pasan por aquí antes de que
         # nadie pueda tener el lock de confirmación, así un fallo temprano no se pinta sobre una pregunta.
-        preparado = self._preparar(args)
+        rol = roles(self.config).get(args["rol"])
+        externo = self._preparar_externo(rol, args, contexto) if rol and rol.externo else None
+        preparado = None if externo else self._preparar(args)
         self._activos += 1
         try:
             async with self._semaforo:
+                if externo is not None:
+                    return await self._correr_externo(externo, contexto)
+                assert preparado is not None
                 return await self._correr(preparado, args["brief"], contexto)
         finally:
             self._activos -= 1
@@ -260,6 +303,140 @@ class Delegador:
         error = resultado.error
         detalle = f"{error.tipo}: {error.mensaje}" if error else "sin detalle"
         raise ErrorHerramienta(f"el sub-agente {rol.nombre} ({activa[0]}) falló: {detalle}")
+
+    # --- Agentes externos (F5.5 §2.6) -------------------------------------------------------
+
+    def herramienta_externa(self, args: dict[str, Any]) -> Herramienta:
+        """Herramienta sintética ``agente_externo`` de una llamada (la usa Estado.preparar para la vista previa).
+
+        Si la llamada ya se preparó, devuelve esa misma herramienta: la ruta que se muestra es la que se
+        ejecuta (m-D). Si no, construye una equivalente resolviendo el programa ahora.
+        """
+        clave = (str(args.get("rol", "")), str(args.get("brief", "")))
+        if clave in self._en_curso:
+            return self._en_curso[clave]
+        rol = roles(self.config).get(clave[0])
+        if rol is None or not rol.externo:
+            raise ErrorHerramienta(f"'{clave[0]}' no es un rol externo.")
+        return self._construir_externa(rol, clave[1], None)
+
+    def _construir_externa(self, rol: Rol, brief: str, programa: str | None) -> Herramienta:
+        """El comando lleva el texto literal ``<brief>``: el brief no dispara la lista de denegados ni cambia
+        la clave de 't' (que permite ese programa con cualquier brief). La vista previa sí lo muestra.
+        """
+        assert rol.externo is not None
+        externo = rol.externo
+        argv_reglas = [externo[0], *(sustituir(e, {"brief": "<brief>"}) for e in externo[1:])]
+        comando = shlex.join(argv_reglas)
+
+        def vista_previa(a: dict[str, Any], ctx: Contexto) -> str:
+            ruta = programa
+            if ruta is None:
+                try:
+                    ruta = resolver_programa(externo[0], path=ruta_path(), raiz=ctx.confinamiento.raiz)
+                except ErrorHerramienta as e:
+                    ruta = f"(no disponible: {e})"
+            texto = str(a.get("brief", brief))
+            corto = texto[:VISTA_BRIEF] + ("…" if len(texto) > VISTA_BRIEF else "")
+            return f"$ {comando}\nprograma: {ruta}\nbrief ({rol.entrada}): {corto}"
+
+        async def no_ejecutable(_a: dict[str, Any], _c: Contexto) -> str:
+            raise ErrorHerramienta("agente_externo solo se ejecuta a través de delegar.")
+
+        return Herramienta(
+            nombre="agente_externo",
+            descripcion=f"Agente externo {rol.nombre}: {rol.descripcion}",
+            parametros={"type": "object"},
+            categoria="ejecucion",
+            ejecutar=no_ejecutable,
+            comando=lambda _a: comando,
+            vista_previa=vista_previa,
+            objetivo=lambda _a: rol.nombre,
+        )
+
+    def _preparar_externo(self, rol: Rol, args: dict[str, Any], contexto: Contexto) -> _Externo:
+        assert rol.externo is not None
+        if "modelo" in args:
+            raise ErrorHerramienta(f"el rol {rol.nombre} es externo: no admite el argumento 'modelo'.")
+        if self._politica.modo == "solo_lectura":
+            raise ErrorHerramienta(f"el rol {rol.nombre} es externo y el modo solo_lectura no permite ejecutar.")
+        brief = str(args["brief"])
+        if rol.entrada == "argumento":
+            if len(brief) > MAX_BRIEF_ARGUMENTO:
+                raise ErrorHerramienta(
+                    f'el brief supera {MAX_BRIEF_ARGUMENTO} caracteres; usa entrada = "stdin" en el rol {rol.nombre}.'
+                )
+            if "\0" in brief:
+                raise ErrorHerramienta("el brief contiene un carácter nulo.")
+        # Se resuelve una vez: esa ruta es la que se muestra (herramienta_externa la devuelve mientras la
+        # llamada está en curso) y la que se ejecuta (m-D).
+        programa = resolver_programa(rol.externo[0], path=ruta_path(), raiz=contexto.confinamiento.raiz)
+        argv = [programa, *(sustituir(e, {"brief": brief}) for e in rol.externo[1:])]
+        herramienta = self._construir_externa(rol, brief, programa)
+        entrada = brief.encode("utf-8") if rol.entrada == "stdin" else None
+        return _Externo(rol, argv, entrada, herramienta, {"rol": rol.nombre, "brief": brief})
+
+    async def _correr_externo(self, p: _Externo, contexto: Contexto) -> str:
+        clave = (p.rol.nombre, p.args["brief"])
+        self._en_curso[clave] = p.herramienta
+        try:
+            denegado = await self._autorizar_externo(p)
+        finally:
+            self._en_curso.pop(clave, None)
+        if denegado:
+            await self._esperar_pregunta()  # tampoco se pinta sobre la pregunta de un hermano (m3)
+            raise ErrorHerramienta(denegado)
+        return await self._lanzar_externo(p, contexto)
+
+    async def _autorizar_externo(self, p: _Externo) -> str:
+        """Mensaje de denegación, o "" si se puede ejecutar."""
+        decision, motivo = self._politica.evaluar(p.herramienta, p.args)
+        if decision is Decision.DENEGAR:
+            return f"Denegado: {motivo}."
+        if decision is Decision.PREGUNTAR:
+            confirmar = self._confirmador(p.rol.nombre)
+            if confirmar is None:
+                return f"Denegado: requiere confirmación ({motivo}) y no hay a quién preguntar."
+            permitido, motivo_usuario = await confirmar(p.herramienta.nombre, p.args, motivo)
+            if not permitido:
+                return "Denegado por el usuario." + (f" Motivo: {motivo_usuario}" if motivo_usuario else "")
+        return ""
+
+    async def _lanzar_externo(self, p: _Externo, contexto: Contexto) -> str:
+        rol = p.rol
+        destino = contexto.avisar or (lambda _e: None)
+        self._emitir(destino, InicioSubagente(rol.nombre, "externo", externo=True))
+        resultado = None
+        try:
+            resultado = await ejecutar_proceso(
+                p.argv,
+                contexto,
+                rol.timeout_s,
+                entrada=p.entrada,
+                separar_stderr=True,
+                entorno_extra=entorno_pasado(rol.entorno_pasar),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await self._esperar_pregunta()
+            raise
+        finally:
+            ok = resultado is not None and resultado.codigo == 0 and not resultado.agotado
+            self._emitir(destino, FinSubagente(rol.nombre, "externo", ok, 0, None, externo=True))
+        await self._esperar_pregunta()  # solo en el camino normal, como en F5 (m-H)
+        if resultado.agotado:
+            causa = f"se detuvo: tiempo agotado tras {rol.timeout_s} s; el proceso se mató"
+        elif resultado.codigo != 0:
+            causa = f"terminó con código {resultado.codigo}"
+        else:
+            return f"[{rol.nombre} · externo] {resultado.salida or '(sin salida)'}"
+        partes = [f"el agente externo {rol.nombre} {causa}."]
+        if resultado.salida:
+            partes.append(f"stdout:\n{resultado.salida}")
+        if resultado.errores:
+            partes.append(f"stderr:\n{resultado.errores}")
+        raise ErrorHerramienta("\n".join(partes))
 
     async def _esperar_pregunta(self) -> None:
         async with self._lock:

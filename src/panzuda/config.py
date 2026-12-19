@@ -124,6 +124,8 @@ class Config:
     agentes: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Modelos que el agente puede pedir con el argumento ``modelo`` de delegar (F5 §2.2).
     delegar_modelos: list[str] = field(default_factory=list)
+    # Herramientas CLI declarativas ya validadas: {nombre: DeclaracionCli} (F5.5 §2.4).
+    herramientas_cli: dict[str, Any] = field(default_factory=dict)
 
     def cadena(self, principal: str) -> list[str]:
         """El principal y después ``respaldo`` con ``"*"`` expandido, sin duplicados (F4.6 §2.2)."""
@@ -140,10 +142,7 @@ class Config:
 
     def variables_protegidas(self) -> frozenset[str]:
         """clave_env y base_url_env de todos los perfiles: nunca llegan a ejecutar_comando (spec §5)."""
-        nombres = set()
-        for perfil in self.perfiles.values():
-            nombres.update(n for n in (perfil.clave_env, perfil.base_url_env) if n)
-        return frozenset(nombres)
+        return _protegidas(self.perfiles)
 
     def clave(self, perfil: Perfil, entorno: Mapping[str, str] | None = None) -> str | None:
         """Valor de la clave del perfil: variable de entorno o secrets.toml. ``None`` si no usa clave.
@@ -282,6 +281,13 @@ def _cargar_secretos(ruta: Path) -> dict[str, str]:
     return {k: v for k, v in datos.items() if isinstance(v, str)}
 
 
+def _protegidas(perfiles: Mapping[str, Perfil]) -> frozenset[str]:
+    nombres = set()
+    for perfil in perfiles.values():
+        nombres.update(n for n in (perfil.clave_env, perfil.base_url_env) if n)
+    return frozenset(nombres)
+
+
 def cargar(ruta: Path | None = None) -> Config:
     """Carga la configuración. Si el archivo no existe devuelve una Config vacía con un aviso."""
     ruta = ruta or ruta_config()
@@ -308,6 +314,7 @@ def cargar(ruta: Path | None = None) -> Config:
         "espera_respaldo_max_s",
         "agentes",
         "delegar_modelos",
+        "herramientas_cli",
     }
     desconocidas = set(datos) - conocidas
     if desconocidas:
@@ -329,8 +336,10 @@ def cargar(ruta: Path | None = None) -> Config:
         listas[clave] = valor
     from panzuda.permisos import ErrorReglas, parsear_reglas
 
+    # Antes que las reglas: sus nombres son sujetos válidos (F5.5 §2.4).
+    herramientas_cli = _herramientas_cli(datos.get("herramientas_cli", {}), perfiles, ruta)
     try:
-        parsear_reglas(listas["permitir"] + listas["denegar"])
+        parsear_reglas(listas["permitir"] + listas["denegar"], frozenset(herramientas_cli))
     except ErrorReglas as e:
         raise ErrorConfig(f"{ruta}: {e}.") from None
 
@@ -342,6 +351,7 @@ def cargar(ruta: Path | None = None) -> Config:
         permitir=listas["permitir"],
         denegar=listas["denegar"],
         entorno_excluir=listas["entorno_excluir"],
+        herramientas_cli=herramientas_cli,
     )
     if "instrucciones_proyecto" in datos:
         if any("/" in n or "\\" in n or n in (".", "..") for n in listas["instrucciones_proyecto"]):
@@ -384,6 +394,63 @@ def cargar(ruta: Path | None = None) -> Config:
 
 _NOMBRE_ROL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _CLAVES_ROL = {"descripcion", "prompt", "herramientas", "modelo", "max_pasos", "respaldo"}
+_CLAVES_EXTERNO = {"descripcion", "externo", "entrada", "timeout_s", "entorno_pasar"}
+TIMEOUT_EXTERNO_DEFECTO = 600
+
+
+def _herramientas_cli(datos: object, perfiles: Mapping[str, Perfil], ruta: Path) -> dict[str, Any]:
+    """Valida ``[herramientas_cli.<nombre>]`` (F5.5 §2.4)."""
+    from panzuda.herramientas.cli import ErrorPlantilla, leer_declaracion
+
+    if not isinstance(datos, dict):
+        raise ErrorConfig(f"{ruta}: [herramientas_cli] debe ser una tabla de herramientas.")
+    salida: dict[str, Any] = {}
+    for nombre, tabla in datos.items():
+        try:
+            salida[nombre] = leer_declaracion(nombre, tabla, _protegidas(perfiles))
+        except ErrorPlantilla as e:
+            raise ErrorConfig(f"{ruta}: [herramientas_cli.{nombre}]: {e}") from None
+    return salida
+
+
+def _agente_externo(nombre: str, tabla: dict[str, Any], perfiles: Mapping[str, Perfil], donde: str) -> dict[str, Any]:
+    """Rol con ``externo`` (F5.5 §2.6): un programa en lugar de un modelo."""
+    from panzuda.herramientas.cli import ErrorPlantilla, leer_argv, leer_entorno_pasar, leer_timeout, marcadores
+    from panzuda.subagentes import ROLES_PREDEFINIDOS
+
+    if nombre in ROLES_PREDEFINIDOS:
+        raise ErrorConfig(f"{donde}: un rol predefinido no puede ser externo.")
+    desconocidas = set(tabla) - _CLAVES_EXTERNO
+    if desconocidas:
+        raise ErrorConfig(f"{donde}: un rol externo no admite {sorted(desconocidas)}.")
+    if not (isinstance(tabla.get("descripcion"), str) and tabla["descripcion"].strip()):
+        raise ErrorConfig(f"{donde}: un rol externo necesita 'descripcion'.")
+    entrada = tabla.get("entrada", "stdin")
+    if entrada not in ("stdin", "argumento"):
+        raise ErrorConfig(f'{donde}: \'entrada\' debe ser "stdin" o "argumento".')
+    try:
+        argv = leer_argv(tabla.get("externo"), "externo")
+        usados = [m for e in argv[1:] for m in marcadores(e)]
+        timeout = leer_timeout(tabla, TIMEOUT_EXTERNO_DEFECTO)
+        entorno = leer_entorno_pasar(tabla, _protegidas(perfiles))
+    except ErrorPlantilla as e:
+        raise ErrorConfig(f"{donde}: {e}") from None
+    if any(m != "brief" for m in usados):
+        raise ErrorConfig(f"{donde}: el único marcador admitido es {{brief}}.")
+    esperado = 1 if entrada == "argumento" else 0
+    if len(usados) != esperado:
+        raise ErrorConfig(
+            f'{donde}: con entrada = "argumento", {{brief}} debe aparecer una vez'
+            if entrada == "argumento"
+            else f'{donde}: con entrada = "stdin" no se usa {{brief}}'
+        )
+    return {
+        "descripcion": tabla["descripcion"],
+        "externo": list(argv),
+        "entrada": entrada,
+        "timeout_s": timeout,
+        "entorno_pasar": list(entorno),
+    }
 
 
 def _agentes(datos: object, perfiles: Mapping[str, Perfil], ruta: Path) -> dict[str, dict[str, Any]]:
@@ -399,6 +466,9 @@ def _agentes(datos: object, perfiles: Mapping[str, Perfil], ruta: Path) -> dict[
             raise ErrorConfig(f"{donde}: el nombre debe ser minúsculas, cifras, '_' o '-' (máx. 32).")
         if not isinstance(tabla, dict):
             raise ErrorConfig(f"{donde} debe ser una tabla.")
+        if "externo" in tabla:
+            salida[nombre] = _agente_externo(nombre, tabla, perfiles, donde)
+            continue
         desconocidas = set(tabla) - _CLAVES_ROL
         if desconocidas:
             raise ErrorConfig(f"{donde}: claves desconocidas {sorted(desconocidas)}.")
