@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -140,6 +141,8 @@ async def _diff_para_modelo(estado: Estado, repo: Repo, pend: list[str], nuevos:
         try:
             real = estado.confinamiento.resolver(rel)
             if real.is_symlink() or os.path.islink(estado.confinamiento.raiz / rel):
+                continue
+            if not stat.S_ISREG(real.stat().st_mode):  # FIFO, dispositivo…: abrirlo podría bloquear
                 continue
             with real.open("rb") as f:
                 datos = f.read(MAX_NUEVO * 4)

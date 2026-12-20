@@ -1126,3 +1126,20 @@ async def test_git_diff_muchos_archivos_con_sensible(tmp_path: Path) -> None:
     ctx = await preparado(raiz)
     salida = await GIT_DIFF.ejecutar({}, ctx)
     assert "CAMBIO-0" in salida and "CAMBIO-119" in salida and "SECRETO" not in salida
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="sin FIFO en esta plataforma")
+async def test_propuesta_no_lee_fifo(tmp_path: Path) -> None:
+    import asyncio
+
+    from panzuda import comandos_git
+
+    estado, _salida, _s, _prov = estado_repo(tmp_path, [])
+    raiz = estado.confinamiento.raiz
+    os.mkfifo(raiz / "tubo")
+    (raiz / "n.txt").write_text("hola\n", encoding="utf-8")
+    repo = await abrir_repo(estado.contexto(), adoptar=True)
+    texto_diff = await asyncio.wait_for(
+        comandos_git._diff_para_modelo(estado, repo, ["n.txt", "tubo"], {"n.txt", "tubo"}), timeout=5
+    )
+    assert "Archivo nuevo n.txt" in texto_diff and "Archivo nuevo tubo" not in texto_diff
