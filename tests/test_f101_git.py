@@ -400,6 +400,7 @@ async def test_commit_nunca_lanza_gpg(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     estado, salida, _s, _prov = estado_repo(tmp_path, guion_escribe("n.txt", "x\n"))
     raiz = estado.confinamiento.raiz
+    g(raiz, "config", "--unset", "commit.gpgsign")  # que mande la config global (firma activada)
     marcador_script(raiz / "bin", "gpg", marca_dentro)
     monkeypatch.setenv("PATH", f"{raiz / 'bin'}:{os.environ['PATH']}")
     await turno(estado, "crea n.txt")
@@ -723,7 +724,7 @@ async def test_commit_con_merge_en_curso(tmp_path: Path) -> None:
     (raiz / ".git" / "MERGE_HEAD").write_text(g(raiz, "rev-parse", "HEAD"), encoding="utf-8")
     antes = numero_commits(raiz)
     await comando(estado, "/commit feat: n")
-    assert numero_commits(raiz) == antes and "merge" in salida.getvalue().lower()
+    assert numero_commits(raiz) == antes and "operación de git en curso (MERGE_HEAD" in salida.getvalue()
 
 
 async def test_commit_avisa_de_cambios_externos(tmp_path: Path) -> None:
@@ -889,3 +890,123 @@ async def test_solo_lectura_no_ofrece_git_y_el_modo_normal_si(tmp_path: Path) ->
     await comando(estado, "/permisos preguntar")
     await turno(estado, "hola")
     assert {"git_estado", "git_diff", "git_log"} <= {h["nombre"] for h in prov.peticiones[-1][1]}
+
+
+async def test_commit_con_index_lock(tmp_path: Path) -> None:
+    estado, salida, _s, _prov = estado_repo(tmp_path, guion_escribe("n.txt", "n\n"))
+    raiz = estado.confinamiento.raiz
+    await turno(estado, "crea n")
+    (raiz / ".git" / "index.lock").write_bytes(b"")
+    antes = numero_commits(raiz)
+    await comando(estado, "/commit feat: n")
+    assert numero_commits(raiz) == antes and "index.lock (otra operación" in salida.getvalue()
+
+
+async def test_dir_sin_hooks_dentro_de_la_raiz(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raiz = crear_repo(tmp_path / "proy")
+    monkeypatch.setenv("XDG_DATA_HOME", str(raiz / "datos"))
+    monkeypatch.setenv("LOCALAPPDATA", str(raiz / "datos"))
+    ctx = await preparado(raiz)
+    with pytest.raises(ErrorGit, match="sin hooks"):
+        await abrir_repo(ctx)
+
+
+async def test_dir_sin_hooks_no_vacio(tmp_path: Path) -> None:
+    raiz = crear_repo(tmp_path / "proy")
+    ctx = await preparado(raiz)
+    (tmp_path / "datos" / "panzuda" / "git-sin-hooks" / "post-commit").write_text("x", encoding="utf-8")
+    with pytest.raises(ErrorGit, match="sin hooks"):
+        await abrir_repo(ctx)
+
+
+async def test_renombrado_desde_fuera_de_la_raiz(tmp_path: Path) -> None:
+    repo = crear_repo(tmp_path / "repo")
+    raiz = repo / "sub"
+    raiz.mkdir()
+    g(repo, "mv", "base.txt", "sub/movido.txt")
+    ctx = await preparado(raiz)
+    salida = await GIT_ESTADO.ejecutar({}, ctx)
+    assert "A  movido.txt" in salida and "base.txt" not in salida  # el pathspec «.» no deja ver el origen
+
+
+def test_validar_rama() -> None:
+    from panzuda.git import validar_rama
+
+    validar_rama("tarea/uno")
+    for mala in ("", "-x", "@{-1}", "a@{u}", "con espacio", "a\x1bb"):
+        with pytest.raises(ErrorGit):
+            validar_rama(mala)
+
+
+def test_entorno_y_opciones_de_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import panzuda.git as modulo
+
+    raiz = tmp_path / "proy"
+    (raiz / "bin").mkdir(parents=True)
+    sep = ":" if POSIX else ";"
+    monkeypatch.setenv("PATH", sep.join([str(raiz / "bin"), str(tmp_path)]))
+    monkeypatch.setenv("GIT_DIR", "x")
+    monkeypatch.setenv("LD_PRELOAD", "x.so")
+    entorno = modulo._entorno(Contexto(Confinamiento(raiz)))
+    assert entorno["PATH"] == str(tmp_path)
+    assert "GIT_DIR" not in entorno and "LD_PRELOAD" not in entorno and entorno["GIT_TERMINAL_PROMPT"] == "0"
+    opciones = modulo._opciones_fijas(tmp_path / "hooks")
+    pares = set(opciones[1::2])
+    for requerida in (
+        "core.fsmonitor=false",
+        "diff.ignoreSubmodules=all",
+        "commit.gpgSign=false",
+        "tag.gpgSign=false",
+        "log.showSignature=false",
+        "gc.auto=0",
+        "maintenance.auto=false",
+        "protocol.allow=never",
+        "diff.external=",
+    ):
+        assert requerida in pares
+    assert {o.split("=")[0] for o in pares} >= {"gpg.program", "gpg.ssh.program", "gpg.x509.program", "core.hooksPath"}
+
+
+async def test_auto_no_hace_commit_si_una_ronda_falla(tmp_path: Path) -> None:
+    script, _contador = _script_falla(tmp_path)
+    guion = guion_escribe("a.txt", "a\n") + [[ErrorProveedor("red", "caído")]]
+    estado, salida, _s, _prov = estado_repo(tmp_path, guion, respuestas=("n",))
+    raiz = estado.confinamiento.raiz
+    await comando(estado, f"/pruebas comando {cmd_python(script)}")
+    await comando(estado, "/pruebas auto")
+    await comando(estado, "/git auto on")
+    antes = numero_commits(raiz)
+    await turno(estado, "arregla")
+    assert numero_commits(raiz) == antes and "auto-commit omitido" in salida.getvalue()
+
+
+async def test_auto_no_hace_commit_si_se_cancelan_las_pruebas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import panzuda.repl as repl
+
+    script, _contador = _script_falla(tmp_path)
+
+    async def cancelado(_estado, _recortar=None):  # type: ignore[no-untyped-def]
+        return None, True
+
+    estado, salida, _s, _prov = estado_repo(tmp_path, guion_escribe("a.txt", "a\n"), respuestas=("n",))
+    raiz = estado.confinamiento.raiz
+    await comando(estado, f"/pruebas comando {cmd_python(script)}")
+    await comando(estado, "/pruebas auto")
+    await comando(estado, "/git auto on")
+    monkeypatch.setattr(repl, "_correr_pruebas", cancelado)
+    antes = numero_commits(raiz)
+    await turno(estado, "arregla")
+    assert numero_commits(raiz) == antes and "auto-commit omitido" in salida.getvalue()
+
+
+def _script_falla(dir_: Path) -> tuple[Path, Path]:
+    contador = dir_ / "t.n"
+    script = dir_ / "t.py"
+    script.write_text(
+        "import pathlib, sys\n"
+        f"p = pathlib.Path({str(contador)!r})\n"
+        "p.write_text(str(int(p.read_text()) + 1 if p.exists() else 1))\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    return script, contador
