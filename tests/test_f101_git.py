@@ -265,6 +265,10 @@ async def test_submodulo_con_filtro_no_ejecuta_nada(tmp_path: Path) -> None:
     ctx = await preparado(raiz)
     await GIT_ESTADO.ejecutar({}, ctx)
     await GIT_DIFF.ejecutar({}, ctx)
+    (raiz / "x.txt").write_text("x\n", encoding="utf-8")
+    repo = await abrir_repo(ctx)
+    await repo.commit(["x.txt"], "feat: x")  # el commit funciona con el submódulo sucio (M-N1)
+    assert ultimo_commit(raiz) == ("feat: x", ["x.txt"])
     assert not marca.exists()
 
 
@@ -417,14 +421,17 @@ async def test_commit_nunca_lanza_gpg(tmp_path: Path, monkeypatch: pytest.Monkey
 async def test_filtro_global_con_codigo_en_la_raiz_no_se_ejecuta(tmp_path: Path, entorno_aislado: Path) -> None:
     marca = tmp_path / "MARCA_nbstripout"
     py = Path(sys.executable).as_posix()
-    config_global(entorno_aislado, f'[filter "nbstripout"]\n\tclean = "{py}" -m nbstripout\n\trequired = true\n')
-    guion = guion_escribe("cuaderno.ipynb", "{}\n")
-    estado, salida, _s, _prov = estado_repo(tmp_path, guion)
-    raiz = estado.confinamiento.raiz
-    (raiz / "nbstripout.py").write_text(f"open({str(marca)!r}, 'w').close()\n", encoding="utf-8")
+    raiz = crear_repo(tmp_path / "proy")
+    (raiz / "cuaderno.ipynb").write_text("{}\n", encoding="utf-8")
     (raiz / ".gitattributes").write_text("*.ipynb filter=nbstripout\n", encoding="utf-8")
+    g(raiz, "add", ".")
+    g(raiz, "commit", "-q", "-m", "cuaderno")  # ya con seguimiento: status/diff/add aplicarían clean
+    config_global(entorno_aislado, f'[filter "nbstripout"]\n\tclean = "{py}" -m nbstripout\n\trequired = true\n')
+    (raiz / "nbstripout.py").write_text(f"open({str(marca)!r}, 'w').close()\n", encoding="utf-8")
+    prov = ProveedorSimulado(guion_edita("cuaderno.ipynb", "{}", '{"a": 1}'))
+    estado, salida, _s = preparar_estado(tmp_path, "", {"a": prov})
     ctx = estado.contexto()
-    await turno(estado, "crea el cuaderno")
+    await turno(estado, "cambia el cuaderno")
     await GIT_ESTADO.ejecutar({}, ctx)
     await GIT_DIFF.ejecutar({}, ctx)
     await GIT_LOG.ejecutar({}, ctx)
@@ -1010,3 +1017,112 @@ def _script_falla(dir_: Path) -> tuple[Path, Path]:
         encoding="utf-8",
     )
     return script, contador
+
+
+async def test_ctrl_c_en_la_fase_de_commit_no_la_interrumpe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    import panzuda.repl as repl
+
+    async def cancela_por_fuera(aw):  # type: ignore[no-untyped-def]
+        tarea = asyncio.ensure_future(aw)
+        await asyncio.sleep(0)
+        tarea.cancel()
+        try:
+            await tarea
+        except asyncio.CancelledError:
+            pass
+        return None, True
+
+    estado, salida, _s, _prov = estado_repo(tmp_path, guion_escribe("n.txt", "n\n"))
+    raiz = estado.confinamiento.raiz
+    await turno(estado, "crea n")
+    monkeypatch.setattr(repl, "ejecutar_cancelable", cancela_por_fuera)
+    await comando(estado, "/commit feat: n")
+    assert ultimo_commit(raiz) == ("feat: n", ["n.txt"]), salida.getvalue()
+    assert "El commit termina antes de cancelar" in salida.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("resultado", "cancelado", "esperado"),
+    [
+        (None, False, True),  # sin comando o solo_lectura
+        (None, True, False),  # Ctrl+C
+        ("denegado", False, True),
+        ("sin_codigo", False, True),  # tiempo agotado
+        ("pasa", False, True),
+        ("falla", False, True),  # siguen fallando tras 0 rondas
+    ],
+)
+async def test_bucle_pruebas_valores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resultado: str | None, cancelado: bool, esperado: bool
+) -> None:
+    import panzuda.repl as repl
+    from panzuda.conversacion import ResultadoEjecucion
+
+    tabla = {
+        "denegado": ResultadoEjecucion(False, None, "Denegado"),
+        "sin_codigo": ResultadoEjecucion(True, None, "agotado"),
+        "pasa": ResultadoEjecucion(True, 0, "ok"),
+        "falla": ResultadoEjecucion(True, 1, "mal"),
+    }
+
+    async def falso(_estado, _recortar=None):  # type: ignore[no-untyped-def]
+        return (tabla[resultado] if resultado else None), cancelado
+
+    estado, _salida, _s, _prov = estado_repo(tmp_path, [])
+    monkeypatch.setattr(repl, "_correr_pruebas", falso)
+    estado.pruebas_auto = 0
+    assert await repl.bucle_pruebas(estado) is esperado
+
+
+async def test_commit_de_archivo_con_filtro_lfs_se_niega(tmp_path: Path, entorno_aislado: Path) -> None:
+    config_global(entorno_aislado, '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\trequired = true\n')
+    estado, salida, _s, _prov = estado_repo(tmp_path, guion_escribe("datos.txt", "x\n"))
+    raiz = estado.confinamiento.raiz
+    (raiz / ".gitattributes").write_text("*.txt filter=lfs\n", encoding="utf-8")
+    await turno(estado, "crea datos")
+    antes = numero_commits(raiz)
+    await comando(estado, "/commit feat: datos")
+    assert numero_commits(raiz) == antes and "usa el filtro git «lfs»" in salida.getvalue()
+
+
+async def test_nombre_de_filtro_con_igual_se_rechaza(tmp_path: Path, entorno_aislado: Path) -> None:
+    raiz = crear_repo(tmp_path / "proy")
+    config_global(entorno_aislado, '[filter "x=y"]\n\tclean = cat\n')
+    ctx = await preparado(raiz)
+    with pytest.raises(ErrorGit, match="nombre de filtro"):
+        await abrir_repo(ctx)
+
+
+async def test_demasiados_filtros_se_rechaza(tmp_path: Path, entorno_aislado: Path) -> None:
+    raiz = crear_repo(tmp_path / "proy")
+    config_global(entorno_aislado, "".join(f'[filter "f{i}"]\n\tclean = cat\n' for i in range(65)))
+    ctx = await preparado(raiz)
+    with pytest.raises(ErrorGit, match="más de 64 filtros"):
+        await abrir_repo(ctx)
+
+
+async def test_config_worktree_peligrosa_se_rechaza(tmp_path: Path) -> None:
+    raiz = crear_repo(tmp_path / "proy")
+    ctx = await preparado(raiz)
+    g(raiz, "config", "extensions.worktreeConfig", "true")
+    g(raiz, "config", "--worktree", "core.fsmonitor", "SECRETO")
+    with pytest.raises(ErrorGit) as e:
+        await abrir_repo(ctx)
+    assert "core.fsmonitor" in str(e.value) and "SECRETO" not in str(e.value)
+
+
+async def test_git_diff_muchos_archivos_con_sensible(tmp_path: Path) -> None:
+    raiz = crear_repo(tmp_path / "proy")
+    for i in range(120):
+        (raiz / f"f{i:03}.txt").write_text("a\n", encoding="utf-8")
+    (raiz / "clave.pem").write_text("a\n", encoding="utf-8")
+    g(raiz, "add", ".")
+    g(raiz, "commit", "-q", "-m", "muchos")
+    for i in range(120):
+        (raiz / f"f{i:03}.txt").write_text(f"CAMBIO-{i}\n", encoding="utf-8")
+    (raiz / "clave.pem").write_text("SECRETO\n", encoding="utf-8")
+    ctx = await preparado(raiz)
+    salida = await GIT_DIFF.ejecutar({}, ctx)
+    assert "CAMBIO-0" in salida and "CAMBIO-119" in salida and "SECRETO" not in salida

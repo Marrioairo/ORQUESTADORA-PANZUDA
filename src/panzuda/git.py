@@ -306,15 +306,20 @@ class _Base:
         return await _proceso(argv, self.raiz, self.entorno, entrada, TIMEOUT_S)
 
     async def instantanea(self) -> Instantanea:
-        r = await self.bruto("rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+        return (await self.ubicacion())[0]
+
+    async def ubicacion(self) -> tuple[Instantanea, str]:
+        """Instantánea y prefijo de la raíz respecto a toplevel (``rev-parse --show-prefix``)."""
+        r = await self.bruto("rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--show-prefix")
         lineas = r.salida.decode("utf-8", errors="replace").splitlines()
         if r.codigo != 0 or len(lineas) < 3:
             raise ErrorGit("el directorio de trabajo no es un repositorio git.")
+        prefijo = lineas[3] if len(lineas) > 3 else ""
         toplevel = Path(lineas[0]).resolve()
         git_dir = Path(lineas[1]).resolve()
         comun = Path(lineas[2])
         common_dir = (comun if comun.is_absolute() else self.raiz / comun).resolve()
-        return Instantanea(toplevel, git_dir, common_dir, _huella_alternates(common_dir))
+        return Instantanea(toplevel, git_dir, common_dir, _huella_alternates(common_dir)), prefijo
 
 
 # --- repositorio ---------------------------------------------------------------------------------------
@@ -379,6 +384,11 @@ class Repo:
             entradas.append(EntradaEstado(xy, self.relativa(ruta), origen))
         return entradas
 
+    async def git_por_lotes(self, *args: str, rutas: list[str], lote: int = 50) -> bytes:
+        """``git <args> -- <rutas>`` en lotes, para no superar el límite de la línea de órdenes de Windows."""
+        partes = [await self.git(*args, "--", *rutas[i : i + lote]) for i in range(0, len(rutas), lote)]
+        return b"".join(partes)
+
     async def rama(self) -> str | None:
         r = await self.ejecutar("symbolic-ref", "--short", "-q", "HEAD")
         return r.salida.decode("utf-8", errors="replace").strip() or None if r.codigo == 0 else None
@@ -420,15 +430,18 @@ class Repo:
             )
         entrada = b"".join(r.encode("utf-8") + b"\0" for r in rutas)
         await self.git("add", "--pathspec-from-file=-", "--pathspec-file-nul", entrada=entrada)
-        await self.git(
-            "commit",
-            "--only",
-            "--no-verify",
-            f"--message={mensaje}",
-            "--pathspec-from-file=-",
-            "--pathspec-file-nul",
-            entrada=entrada,
-        )
+        try:
+            await self.git(
+                "commit",
+                "--only",
+                "--no-verify",
+                f"--message={mensaje}",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+                entrada=entrada,
+            )
+        except ErrorGit as e:
+            raise ErrorGit(f"{e} Los archivos pueden quedar preparados en el índice (git restore --staged).") from None
         return (await self.git("rev-parse", "--short", "HEAD")).decode().strip()
 
 
@@ -527,14 +540,10 @@ async def abrir_repo(ctx: Contexto, *, adoptar: bool = False) -> Repo:
         dentro = _dentro(confinamiento, origen)
         if ambito in ("local", "worktree"):
             if clave_peligrosa(clave):
-                donde = (
-                    f"la configuración de git en {confinamiento.relativa(dentro)}, que está dentro del proyecto,"
-                    if dentro is not None and dentro.name != "config"
-                    else "la configuración local de git (.git/config)"
-                )
+                archivo = origen[5:] if origen.startswith("file:") else origen
                 raise ErrorGit(
-                    f"{donde} contiene «{clave}», que puede ejecutar programas; panzuda no usa git en este "
-                    "repositorio hasta que la quites."
+                    f"la configuración de git del repositorio ({archivo}) contiene «{clave}», que puede ejecutar "
+                    "programas; panzuda no usa git en este repositorio hasta que la quites."
                 )
         elif dentro is not None:
             raise ErrorGit(
@@ -542,7 +551,7 @@ async def abrir_repo(ctx: Contexto, *, adoptar: bool = False) -> Repo:
                 "panzuda no usa git aquí."
             )
     filtros = _filtros(entradas)
-    actual = await base.instantanea()
+    actual, prefijo = await base.ubicacion()
     if not estado_git.tomada:
         if not adoptar:  # las herramientas del modelo nunca toman la instantánea
             raise ErrorGit("panzuda aún no ha comprobado el repositorio git de esta sesión.")
@@ -561,10 +570,4 @@ async def abrir_repo(ctx: Contexto, *, adoptar: bool = False) -> Repo:
             "Reinicia panzuda si el cambio es tuyo."
         )
 
-    prefijo = ""
-    if confinamiento.raiz != actual.toplevel:
-        try:
-            prefijo = confinamiento.raiz.relative_to(actual.toplevel).as_posix() + "/"
-        except ValueError:
-            raise ErrorGit("el directorio de trabajo no está dentro del árbol del repositorio git.") from None
     return Repo(base, actual.toplevel, prefijo, filtros)

@@ -80,8 +80,11 @@ async def _git_diff(args: dict[str, Any], ctx: Contexto) -> str:
     visibles = visibles[:MAX_ARCHIVOS_DIFF]
     partes = []
     if visibles:
-        rutas = [spec] if not sensibles and not omitidos else visibles
-        partes.append((await repo.git(*base, "--", *rutas)).decode("utf-8", errors="replace").rstrip("\n"))
+        if not sensibles and not omitidos:
+            datos = await repo.git(*base, "--", spec)
+        else:
+            datos = await repo.git_por_lotes(*base, rutas=visibles)
+        partes.append(datos.decode("utf-8", errors="replace").rstrip("\n"))
     if sensibles:
         partes.append("Omitidos por sensibles: " + ", ".join(sensibles))
     if omitidos:

@@ -134,14 +134,15 @@ async def _diff_para_modelo(estado: Estado, repo: Repo, pend: list[str], nuevos:
     if seguidos:
         base = await repo.arbol_vacio() if await repo.sin_commits() else "HEAD"
         args = ["diff", base, "--no-renames", "--relative", "--ignore-submodules=all", "--no-ext-diff"]
-        datos = await repo.git(*args, "--no-textconv", "--", *seguidos)
+        datos = await repo.git_por_lotes(*args, "--no-textconv", rutas=seguidos)
         partes.append(datos.decode("utf-8", errors="replace"))
     for rel in sorted(nuevos)[:MAX_ARCHIVOS_PROMPT]:
         try:
             real = estado.confinamiento.resolver(rel)
             if real.is_symlink() or os.path.islink(estado.confinamiento.raiz / rel):
                 continue
-            datos = real.read_bytes()[: MAX_NUEVO * 4]
+            with real.open("rb") as f:
+                datos = f.read(MAX_NUEVO * 4)
         except Exception:  # noqa: BLE001 - fuera de la raíz, borrado…: no se envía
             continue
         texto = "(binario)" if b"\x00" in datos else datos.decode("utf-8", errors="replace")[:MAX_NUEVO]
@@ -271,6 +272,8 @@ def mensaje_auto(estado: Estado, entrada: str) -> str:
 
 
 async def _auto(estado: Estado, rutas: list[str], mensaje: str) -> None:
+    if estado.politica.modo == "solo_lectura":
+        return
     try:
         repo = await abrir_repo(estado.contexto())
         pend, _sens, _nuevos = await pendientes(estado, repo, rutas)
@@ -303,14 +306,13 @@ async def auto_commit_deshacer(estado: Estado, restaurados: list[str]) -> None:
 # --- /rama y /git (§2.5) ------------------------------------------------------------------------------
 
 
-async def _crear_rama(estado: Estado, repo: Repo, nombre: str) -> bool:
+async def _crear_rama(estado: Estado, repo: Repo, nombre: str) -> None:
     validar_rama(nombre)
     r = await repo.ejecutar("check-ref-format", "--branch", nombre)
     if r.codigo != 0:
         raise ErrorGit(f"nombre de rama no válido: {nombre!r}.")
     await repo.git("switch", "-c", nombre)
     estado.consola.print(f"[green]Rama {_seguro(estado, nombre)} creada; ahora trabajas en ella.[/]")
-    return True
 
 
 async def cmd_rama(estado: Estado, args: list[str]) -> None:
