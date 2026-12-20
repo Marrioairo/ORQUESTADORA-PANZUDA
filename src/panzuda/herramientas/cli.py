@@ -202,6 +202,27 @@ def ruta_path() -> str:
     return os.environ.get("PATH", "")
 
 
+def path_seguro(valor: str, raiz: Path, windows: bool = ES_WINDOWS) -> str:
+    """Lista de directorios sin entradas vacías, relativas ni dentro de ``raiz`` (F10.1 §6.1 BN1, §6.2 MN3).
+
+    Sirve para ``PATH`` y para ``LD_LIBRARY_PATH``: un programa que busque ahí ejecutables o bibliotecas
+    nunca encuentra nada que el modelo haya podido escribir.
+    """
+    confinamiento = Confinamiento(raiz, windows)
+    separador = ";" if windows else ":"
+    seguras = []
+    for entrada in valor.split(separador):
+        if not entrada or not _es_absoluta(entrada, windows):
+            continue
+        try:
+            real = Path(entrada).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not confinamiento.contiene(real):
+            seguras.append(entrada)
+    return separador.join(seguras)
+
+
 def entorno_pasado(nombres: tuple[str, ...]) -> dict[str, str]:
     return {n: os.environ[n] for n in nombres if n in os.environ}
 
