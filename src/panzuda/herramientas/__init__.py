@@ -10,6 +10,7 @@ from panzuda.herramientas.rutas import Confinamiento
 
 if TYPE_CHECKING:
     from panzuda.cambios import RegistroCambios
+    from panzuda.git import EstadoGit
 
 Categoria = Literal["lectura", "escritura", "ejecucion"]
 
@@ -30,6 +31,8 @@ class Contexto:
     avisar: Callable[[object], None] | None = None
     # Registro de cambios de editar y escribir_archivo (F10 §2.1); vive en Estado y se comparte por referencia.
     cambios: RegistroCambios | None = None
+    # Instantánea de confianza del repositorio git (F10.1 §6 B2); vive en Estado y se comparte por referencia.
+    git: EstadoGit | None = None
 
 
 @dataclass
@@ -99,8 +102,9 @@ def registro_lectura() -> Registro:
 def registro_completo() -> Registro:
     from panzuda.herramientas.ejecucion import EJECUTAR_COMANDO
     from panzuda.herramientas.escritura import EDITAR, ESCRIBIR_ARCHIVO
+    from panzuda.herramientas.git import GIT_DIFF, GIT_ESTADO, GIT_LOG
 
     registro = registro_lectura()
-    for h in (EDITAR, ESCRIBIR_ARCHIVO, EJECUTAR_COMANDO):
+    for h in (EDITAR, ESCRIBIR_ARCHIVO, EJECUTAR_COMANDO, GIT_ESTADO, GIT_DIFF, GIT_LOG):
         registro.agregar(h)
     return registro

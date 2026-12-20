@@ -2,6 +2,21 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.14.0] - 2026-12-20 · F10.1: integración con git
+
+### Añadido
+- Herramientas de lectura para el modelo: `git_estado`, `git_diff` (sin archivos sensibles) y `git_log`.
+- **`/commit [mensaje]`:** commit solo de los archivos que cambió panzuda en la sesión, con `commit --only`, de modo que lo que tenías preparado no entra. Sin mensaje, el modelo propone uno en formato Conventional Commits.
+- **`/git auto on|off`:** commit automático tras cada turno con cambios, incluidas las rondas del bucle de pruebas, y tras `/deshacer`.
+- **`/rama <nombre>`** y **`/git`**.
+
+### Seguridad
+- git se busca fuera del proyecto y se ejecuta con un PATH y un `LD_LIBRARY_PATH` sin directorios del proyecto, sin variables `GIT_*` heredadas ni `LD_PRELOAD`.
+- Se anulan siempre hooks, fsmonitor, pager, diff externo, textconv, gpg (los commits van sin firmar), submódulos y **todos los filtros**, venga de donde venga la configuración.
+- Se rechaza la configuración que ejecuta programas en `.git/config` y cualquier archivo de configuración incluido que esté dentro del proyecto.
+- Una instantánea tomada antes del primer turno detecta si el repositorio cambia de ubicación (`gitdir:`, alternates).
+- No se usa git si el proyecto contiene tu carpeta personal.
+
 ## [0.13.0] - 2026-12-19 · F10: registro de cambios, /deshacer y bucle de pruebas
 
 ### Añadido

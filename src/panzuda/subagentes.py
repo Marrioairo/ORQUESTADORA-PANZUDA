@@ -268,6 +268,13 @@ class Delegador:
             raise ErrorHerramienta(f"no se pudo preparar {etiqueta}: {e}") from None
         return preparado
 
+    def _registro_de(self, categorias: tuple[str, ...]) -> Registro:
+        """Herramientas del rol; sin las de git si el rol solo lee (F10.1 §7)."""
+        from panzuda.herramientas.git import sin_git
+
+        registro = self._registro_base.filtrar(categorias)
+        return registro if set(categorias) - {"lectura"} else sin_git(registro)
+
     async def _correr(self, p: _Preparado, brief: str, contexto: Contexto) -> str:
         rol, conversacion, activa = p.rol, p.conversacion, p.activa
         destino = contexto.avisar or (lambda _e: None)
@@ -276,7 +283,7 @@ class Delegador:
             self._emitir(destino, EventoSubagente(rol.nombre, activa[0], evento))
 
         opciones = OpcionesAgente(
-            registro=self._registro_base.filtrar(p.categorias),
+            registro=self._registro_de(p.categorias),
             politica=self._politica,
             contexto=replace(contexto, avisar=None),
             confirmar=self._confirmador(rol.nombre),

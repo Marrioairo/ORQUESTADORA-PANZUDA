@@ -13,6 +13,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_f10_cambios_pruebas import cmd_python
+from test_f55_cli import llamada, preparar_estado, texto
+
+from panzuda.cambios import RegistroCambios
 from panzuda.git import (
     ErrorGit,
     EstadoGit,
@@ -20,13 +24,9 @@ from panzuda.git import (
     clave_peligrosa,
     validar_mensaje,
 )
-from panzuda.herramientas.git import GIT_DIFF, GIT_ESTADO, GIT_LOG
-from test_f10_cambios_pruebas import cmd_python
-from test_f55_cli import llamada, preparar_estado, texto
-
-from panzuda.cambios import RegistroCambios
 from panzuda.herramientas import Contexto, registro_completo
 from panzuda.herramientas.cli import path_seguro
+from panzuda.herramientas.git import GIT_DIFF, GIT_ESTADO, GIT_LOG
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mensajes import ErrorProveedor, Fin
 from panzuda.permisos import Decision, Politica, Reglas
@@ -351,7 +351,9 @@ async def test_ld_library_path_vacio_no_carga_de_la_raiz(tmp_path: Path, monkeyp
 async def test_git_dir_en_el_entorno_no_tiene_efecto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     raiz = crear_repo(tmp_path / "proy")
     otro = crear_repo(tmp_path / "otro")
-    g(otro, "commit", "-q", "--allow-empty", "-m", "COMMIT-DEL-OTRO")
+    (otro / "o.txt").write_text("o", encoding="utf-8")
+    g(otro, "add", "o.txt")
+    g(otro, "commit", "-q", "-m", "COMMIT-DEL-OTRO")
     ctx = await preparado(raiz)
     monkeypatch.setenv("GIT_DIR", str(otro / ".git"))
     salida = await GIT_LOG.ejecutar({}, ctx)
@@ -540,7 +542,9 @@ async def test_git_log_n_y_limites(tmp_path: Path) -> None:
 
     raiz = crear_repo(tmp_path / "proy")
     for i in range(3):
-        g(raiz, "commit", "-q", "--allow-empty", "-m", f"c{i}")
+        (raiz / f"c{i}.txt").write_text(str(i), encoding="utf-8")
+        g(raiz, "add", f"c{i}.txt")
+        g(raiz, "commit", "-q", "-m", f"c{i}")
     ctx = await preparado(raiz)
     salida = await GIT_LOG.ejecutar({"n": 2}, ctx)
     assert "c2" in salida and "c1" in salida and "c0" not in salida and "Prueba" in salida
@@ -562,8 +566,8 @@ def test_registro_y_politica() -> None:
         assert h is not None and h.categoria == "lectura" and not h.paralela
     conf = Confinamiento(Path.cwd())
     politica = Politica("preguntar", conf, Reglas([], []))
-    assert politica.evaluar(GIT_ESTADO, {}).decision == Decision.PERMITIR
-    assert politica.evaluar(GIT_DIFF, {"ruta": "base.txt"}).decision == Decision.PERMITIR
+    assert politica.evaluar(GIT_ESTADO, {})[0] is Decision.PERMITIR
+    assert politica.evaluar(GIT_DIFF, {"ruta": "base.txt"})[0] is Decision.PERMITIR
 
 
 # --- 5-6. pendientes y /commit -------------------------------------------------------------------------
@@ -608,7 +612,7 @@ async def test_commit_archivo_devuelto_a_su_estado_no_esta_pendiente(tmp_path: P
 async def test_commit_omite_sensibles(tmp_path: Path) -> None:
     guion = [
         [
-            llamada("w1", "escribir_archivo", ruta=".env", contenido="X=1\n"),
+            llamada("w1", "escribir_archivo", ruta="clave.pem", contenido="X=1\n"),
             llamada("w2", "escribir_archivo", ruta="ok.txt", contenido="ok\n"),
             Fin("tool_calls"),
         ],
@@ -619,7 +623,7 @@ async def test_commit_omite_sensibles(tmp_path: Path) -> None:
     await comando(estado, "/commit feat: ok")
     raiz = estado.confinamiento.raiz
     assert ultimo_commit(raiz) == ("feat: ok", ["ok.txt"])
-    assert "se omite .env" in salida.getvalue()
+    assert "se omite clave.pem" in salida.getvalue().lower()
 
 
 async def test_commit_borrado(tmp_path: Path) -> None:
@@ -875,3 +879,13 @@ def test_registro_rutas_desde_sobrevive_al_recorte() -> None:
         r.nuevo_turno()
         r.confirmar(r.antes_de_escribir(f"f{i}.py", None), b"x")
     assert r.rutas_desde(n1) == [f"f{i}.py" for i in range(5)]
+
+
+async def test_solo_lectura_no_ofrece_git_y_el_modo_normal_si(tmp_path: Path) -> None:
+    estado, _salida, _s, prov = estado_repo(tmp_path, [texto("ok"), texto("ok")], permisos="solo_lectura")
+    await turno(estado, "hola")
+    nombres = {h["nombre"] for h in prov.peticiones[-1][1]}
+    assert not nombres & {"git_estado", "git_diff", "git_log"}
+    await comando(estado, "/permisos preguntar")
+    await turno(estado, "hola")
+    assert {"git_estado", "git_diff", "git_log"} <= {h["nombre"] for h in prov.peticiones[-1][1]}
