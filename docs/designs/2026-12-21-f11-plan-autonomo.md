@@ -331,3 +331,75 @@ Sin Blocker ni Major. Se incorporan los Minor y Nits:
   - 7b cubre de forma explícita el reinicio de `modo_plan` y `plan_pendiente` en `/sesion nueva` y `/sesion reanudar`.
 - §7.2 corrige citas (`repl.py:1196`, `repl.py:1200-1202`), precisa `repl._turno` y declara que `-p` no mantiene `ultimo_texto`.
 - **Riesgo declarado (§5):** `RegistroCambios` descarta turnos antiguos por número y tamaño (`cambios.py:138-141`). En una ejecución larga de `/auto`, el resumen de archivos cambiados (`rutas_desde(numero_inicial)`) puede quedarse corto; se indica en el resumen como «al menos N archivos». «Sin avances» no se ve afectado, porque solo mira los dos últimos turnos.
+
+## 7.4 Excepción declarada a QA-02: inventario de comandos de F11.0
+
+`tests/test_f110_motor.py::test_tabla_tiene_todos_los_comandos` compara la tabla de comandos con una lista **exacta** (`COMANDOS`). F11 añade `/plan` y `/auto` a propósito, y `test_ayuda_coherente_con_la_tabla` exige que estén en la tabla y en `AYUDA` a la vez, así que la lista no puede quedar igual.
+- **Cambio:** se añaden `"/plan"` y `"/auto"` a `COMANDOS`. La comparación sigue siendo exacta: la prueba no se debilita ni se salta, solo se amplía el inventario con los dos comandos que esta spec introduce.
+- No se toca ninguna otra prueba existente (`git diff main -- tests/` lo muestra).
+- Lección para próximas specs: anunciar en la spec qué pruebas de inventario se amplían (regla nueva en `docs/reglas-aprendidas.md`).
+
+## 8. Notas de implementación y verificación
+
+### 8.1 Archivos
+- `src/panzuda/plan.py` (nuevo): `PREFIJO_PLAN`, `entrada_plan`, `proponer`, `mensaje_aprobar` y `AVISO_PLAN`.
+- `src/panzuda/autonomo.py` (nuevo): `tiene_marcador`, `analizar`, `cmd_auto`, `ejecutar` (bucle con el orden de §7.2 Minor 2) y el resumen.
+- `src/panzuda/comandos/plan.py` (nuevo): `/plan`, `/plan <tarea>`, `/plan aprobar` y `/plan salir`.
+- `repl.py`:
+  - `Estado` gana `modo_plan`, `plan_pendiente`, `cancelado_en_turno`, `ultimo_texto` y `salir_plan()`, que llaman `nueva_sesion()` y `reanudar()`;
+  - `registro_activo()` aplica el filtro de plan;
+  - `turno()` acepta `titulo`, pone el prefijo y propone el plan, y emite `TurnoCancelado`;
+  - `_turno` y `bucle_pruebas` marcan la cancelación, y `_turno` guarda `ultimo_texto`;
+  - el mensaje de bloqueo de `_correr_pruebas` distingue el modo plan;
+  - `texto_prompt()`, y entradas nuevas en `AYUDA`.
+- `no_interactivo.py`: prefijo, `TurnoCancelado` solo con `CancelledError` y `proponer` con `--plan`.
+- `cli.py`: `--plan` (código 2 sin `-p`).
+- `config.py`: `autonomo_max_turnos` y `autonomo_max_minutos`, validados.
+- `/tools` muestra `modo plan`.
+- Versión 0.16.0, README y CHANGELOG.
+
+### 8.2 Pruebas
+- `tests/test_f11_plan_autonomo.py`: todas las numeradas de §7.2 Minor 4 y §7.3, más:
+  - un turno de plan que falla no propone nada;
+  - un turno normal no emite `TurnoCancelado`;
+  - `/auto` deja el bus sin su oyente.
+- La prueba 1b usa herramientas falsas con categoría `ejecucion` y origen `mcp:srv` o `cli`, y una `lectura` de origen MCP. Comprueba el filtro por categoría, no la carga real de MCP ni de CLI.
+- Suite completa, tras los cambios de §9: 1590 pasan y 2 se saltan en 3.13 y en 3.11. `ruff check .` y `ruff format --check .` están limpios.
+
+### 8.3 Mutaciones (17, todas mueren)
+Cada mutación se aplicó en solitario y se ejecutaron `test_f11_plan_autonomo.py` y `test_f110_motor.py`:
+- **Filtro y modo plan:** filtro del modo plan; prefijo en `turno()`; `salir_plan()` en `reanudar`.
+- **Orden y marcador:** quitar la parada «fallo»; normalización del marcador; descarte de las líneas vacías.
+- **Paradas del bucle:** contador «sin avances» sin reinicio; límite de tiempo; `"paradas"` con marcador contado como cumplido.
+- **Estado entre turnos:** `AutoTerminado` fuera del `finally`; `ultimo_resultado` reiniciado en cada turno; `ultimo_texto` solo del primer sub-turno.
+- **Cancelación:** `TurnoCancelado` después de `TurnoTerminado`; cancelación en el bucle de pruebas; `CancelledError` en `-p`.
+- **Otros:** `proponer` en `-p`; `titulo` en el auto-commit.
+
+### 8.4 E2E manual (servidor SSE simulado en 127.0.0.1, git real y CLI real)
+- `/plan crea suma.py`:
+  - el modelo pide `escribir_archivo` y recibe «herramienta desconocida … Disponibles: leer_archivo, listar, buscar, git_estado, git_diff, git_log»;
+  - propone el plan y se muestra el aviso;
+  - el servidor recibió solo esas 6 herramientas en las 3 peticiones de plan.
+- `/tools` muestra `modo plan`; el prompt, `[plan] [loc:m] >`.
+- `/plan aprobar`: la petición lleva el plan y las 11 herramientas, y `suma.py` se crea.
+- `/auto 5 añade resta.py`, con el bucle de pruebas y `/git auto on`:
+  - en cada turno las pruebas pasan;
+  - el auto-commit `panzuda: añade resta.py` se hace en los dos turnos;
+  - el segundo turno termina con `**OBJETIVO CUMPLIDO**`;
+  - el resumen es «objetivo cumplido · 2 turno(s)».
+- `panzuda -p "revisa" --plan --config …` escribe el plan por stdout y sale con código 0. La petición solo lleva las 6 herramientas de lectura.
+- `panzuda --plan` (sin `-p`) sale con código 2 y «--plan solo funciona con -p».
+- **No verificado:** Windows y macOS en local (lo cubre la CI de Windows); un modelo real.
+
+## 9. Revisión Goldfish de la diff, ronda 1: **APTA**
+
+Sin Blocker ni Major. Se resuelven antes del commit:
+- **m1.** Con el modo plan activo, `/plan` muestra el plan pendiente redactado, con `visible()` y sin markup. Prueba `test_9_m1_…`.
+- **m2.** `/plan aprobar` conserva el plan si el turno de aprobación no termina bien (fallo, Ctrl+C dentro del turno o sin modelo) y avisa de que se puede reintentar. Prueba `test_9_m2_…`.
+  - **Límite declarado:** si una `CancelledError` atraviesa el comando (Ctrl+C fuera del turno), el plan se pierde.
+- **n1.** El resumen de `/auto` va dentro de `contextlib.suppress(Exception)` para no sustituir a la excepción original; `AutoTerminado` ya se emitió antes.
+- **n2.** Se quita el `escape()` innecesario.
+- **Se aceptan sin cambios:**
+  - **n3:** la prueba 9 no distingue «restricción» de «sin cambios»; la restricción la cubren las pruebas 1 y 2;
+  - **n4:** la prueba 16d sustituye `repl.turno`, porque `_turno` captura las excepciones del proveedor y estas nunca llegan a `/auto`; la propagación y el `finally` sí quedan cubiertos;
+  - **n5:** el encabezado «Fase F8» del README es anterior a F11.

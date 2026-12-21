@@ -2,6 +2,15 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.16.0] - 2026-12-21 · F11: modo plan y modo autónomo
+
+### Añadido
+- **Modo plan:** `/plan`, `/plan <tarea>`, `/plan aprobar` y `/plan salir`. En modo plan el modelo solo recibe herramientas de lectura (incluidas las de git) y termina con un plan; al aprobarlo, se ejecuta con todas las herramientas. El prompt muestra `[plan]` y `/tools` lo indica.
+- **`-p --plan`:** devuelve el plan por stdout sin cambiar nada.
+- **Modo autónomo:** `/auto [N] <objetivo>` encadena turnos hasta que el modelo escribe `OBJETIVO CUMPLIDO` con las pruebas en verde, o hasta una parada: fallo, Ctrl+C, 2 turnos sin avances, límite de turnos o de tiempo, o pruebas sin verificar. Nunca eleva permisos.
+- Configuración `autonomo_max_turnos` (10 por defecto) y `autonomo_max_minutos` (60 por defecto).
+- Eventos `TurnoCancelado`, `PlanPropuesto`, `AutoIniciado` y `AutoTerminado`.
+
 ## [0.15.0] - 2026-12-21 · F11.0: bus de eventos y registro de comandos
 
 Refactor interno sin cambios visibles: prepara el modo plan, el modo autónomo, los hooks y otras interfaces.
