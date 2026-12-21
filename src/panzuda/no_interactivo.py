@@ -10,9 +10,10 @@ from typing import Any, TextIO
 from rich.markup import escape
 
 from panzuda.config import ErrorConfig
+from panzuda.eventos import TurnoIniciado, TurnoTerminado
 from panzuda.mensajes import ErrorProveedor
 from panzuda.proveedores import Provider
-from panzuda.repl import Estado, Pintor, avisar_contexto, mostrar_error, visible
+from panzuda.repl import Estado, Pintor, al_evento, avisar_contexto, mostrar_error, visible
 
 EXIT_OK = 0
 EXIT_TAREA = 1
@@ -81,11 +82,26 @@ async def ejecutar(estado: Estado, tarea: str, salida: TextIO, timeout: float | 
 
 
 async def _turno(estado: Estado, proveedor: Provider, tarea: str, salida: TextIO, timeout: float | None) -> int:
+    """Un turno de -p entre TurnoIniciado y TurnoTerminado (ok solo con código 0; F11.0 §7 Minor 5)."""
+    estado.turnos += 1
+    id_ = estado.turnos
+    estado.eventos.emitir(TurnoIniciado(id_, tarea, "no_interactivo"))
+    codigo: int | None = None
+    try:
+        codigo = await _turno_sin_eventos(estado, proveedor, tarea, salida, timeout)
+        return codigo
+    finally:
+        estado.eventos.emitir(TurnoTerminado(id_, codigo == EXIT_OK))
+
+
+async def _turno_sin_eventos(
+    estado: Estado, proveedor: Provider, tarea: str, salida: TextIO, timeout: float | None
+) -> int:
     c = estado.consola
     pintor = Pintor(c, estado.redactor, mostrar_texto=False)
     await estado.git.preparar(estado.contexto())  # F10.1 §6 B2
     estado.cambios.nuevo_turno()  # F10 §2.1
-    coro = estado.conversacion.turno(proveedor, estado.modelo, tarea, pintor, estado.opciones())
+    coro = estado.conversacion.turno(proveedor, estado.modelo, tarea, al_evento(estado, pintor), estado.opciones())
     tarea_turno = asyncio.ensure_future(coro)
     try:
         if timeout:

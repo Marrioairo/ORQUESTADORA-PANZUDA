@@ -2,6 +2,19 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.15.0] - 2026-12-21 · F11.0: bus de eventos y registro de comandos
+
+Refactor interno sin cambios visibles: prepara el modo plan, el modo autónomo, los hooks y otras interfaces.
+
+### Añadido
+- **Bus de eventos de la sesión** (`panzuda.eventos`):
+  - eventos `TurnoIniciado`/`TurnoTerminado` (siempre emparejados, también con error o Ctrl+C), `PruebasTerminadas` y `CommitHecho`, además de los eventos de herramientas;
+  - los suscriptores reciben copias, así que no pueden alterar lo que se ejecuta;
+  - el fallo de un suscriptor no interrumpe el turno.
+
+### Cambiado
+- **Comandos `/…`:** se despachan desde un registro (`panzuda.comandos`) y sus manejadores viven en módulos temáticos. `repl.py` pasa de 1913 a 1349 líneas.
+
 ## [0.14.0] - 2026-12-20 · F10.1: integración con git
 
 ### Añadido

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from rich.console import Console
 from rich.markup import escape
@@ -46,6 +47,7 @@ from panzuda.conversacion import (
     sistema,
     truncar_extremos,
 )
+from panzuda.eventos import Bus, PruebasTerminadas, TurnoIniciado, TurnoTerminado
 from panzuda.evidencias import Evidencias
 from panzuda.git import EstadoGit
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
@@ -196,6 +198,9 @@ class Estado:
         # F10.1: instantánea de confianza del repositorio (se toma antes del primer turno) y auto-commit.
         self.git = EstadoGit()
         self.git_auto = False
+        # F11.0: bus de eventos de la sesión y contador de turnos (no se reinicia con /sesion nueva, §7.1).
+        self.eventos = Bus()
+        self.turnos = 0
         self._cargar_pruebas()
         # F4: sesión (se crea el archivo con el primer turno), instrucciones del proyecto y contexto.
         self.dir_sesiones = dir_sesiones
@@ -1006,14 +1011,45 @@ def detener_arrancados(estado: Estado) -> None:
 
 async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
     """Un turno del usuario; si está activo y el turno cambió archivos, el bucle de pruebas (F10 §2.6) y,
-    con /git auto, el commit de todo lo cambiado en el turno y sus rondas de corrección (F10.1 §6.1)."""
+    con /git auto, el commit de todo lo cambiado en el turno y sus rondas de corrección (F10.1 §6.1).
+
+    Emite TurnoIniciado y, pase lo que pase después, TurnoTerminado (F11.0 §7, §7.1)."""
     numero = estado.cambios.siguiente_numero()
-    resultado = await _turno(estado, entrada)
-    bien = resultado is not None and resultado.ok
-    if bien and estado.pruebas_auto and estado.cambios.hubo_cambios_en_turno() and estado.comando_pruebas() is not None:
-        bien = await bucle_pruebas(estado)
-    await comandos_git.auto_commit_turno(estado, numero, bien, entrada)
-    return resultado
+    estado.turnos += 1
+    id_ = estado.turnos
+    estado.eventos.emitir(TurnoIniciado(id_, entrada, "repl"))
+    ok = False
+    try:
+        resultado = await _turno(estado, entrada)
+        bien = resultado is not None and resultado.ok
+        if (
+            bien
+            and estado.pruebas_auto
+            and estado.cambios.hubo_cambios_en_turno()
+            and estado.comando_pruebas() is not None
+        ):
+            bien = await bucle_pruebas(estado)
+        await comandos_git.auto_commit_turno(estado, numero, bien, entrada)
+        ok = bien
+        return resultado
+    finally:
+        estado.eventos.emitir(TurnoTerminado(id_, ok))
+
+
+def al_evento(estado: Estado, pintor: Callable[[object], None]) -> Callable[[object], None]:
+    """El Pintor recibe el evento original y el bus una copia: un suscriptor no puede alterar lo que se
+    ejecuta, se autoriza o se registra (F11.0 §7 M2)."""
+
+    def avisar(evento: object) -> None:
+        pintor(evento)
+        try:
+            copia = copy.deepcopy(evento)
+        except Exception:  # noqa: BLE001 - un evento que no se puede copiar no llega al bus
+            estado.eventos.anotar(f"{type(evento).__name__}: copia")
+            return
+        estado.eventos.emitir(copia)
+
+    return avisar
 
 
 async def _turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
@@ -1045,7 +1081,7 @@ async def _turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
     estado.cambios.nuevo_turno()
     try:
         resultado, cancelado = await ejecutar_cancelable(
-            estado.conversacion.turno(proveedor, estado.modelo, entrada, pintor, estado.opciones())
+            estado.conversacion.turno(proveedor, estado.modelo, entrada, al_evento(estado, pintor), estado.opciones())
         )
     except Exception as e:  # noqa: BLE001 - un fallo inesperado no debe cerrar la sesión (RF-01)
         pintor.cerrar()
@@ -1101,7 +1137,11 @@ async def _correr_pruebas(
     comando_, timeout, _origen = activo
     pintor = Pintor(c, estado.redactor)
     coro = estado.conversacion.ejecutar_herramienta(
-        "ejecutar_comando", {"comando": comando_, "timeout_s": timeout}, estado.opciones(), pintor, recortar
+        "ejecutar_comando",
+        {"comando": comando_, "timeout_s": timeout},
+        estado.opciones(),
+        al_evento(estado, pintor),
+        recortar,
     )
     r, cancelado = await ejecutar_cancelable(coro)
     pintor.cerrar()
@@ -1125,24 +1165,29 @@ async def bucle_pruebas(estado: Estado) -> bool:
     """
     c = estado.consola
     total, ronda = estado.pruebas_auto, 0
+
+    def fin(devolver: bool, resultado: Literal["pasan", "fallan", "paradas"]) -> bool:
+        estado.eventos.emitir(PruebasTerminadas(resultado, ronda))  # F11.0 §2.1
+        return devolver
+
     while True:
         r, cancelado = await _correr_pruebas(estado)
         if r is None:
             c.print("[yellow]Bucle de pruebas parado.[/]")
-            return not cancelado
+            return fin(not cancelado, "paradas")
         if not r.ejecutada:
             c.print("[yellow]Bucle de pruebas parado: las pruebas no se ejecutaron.[/]")
-            return True
+            return fin(True, "paradas")
         if r.codigo == 0:
             c.print("[green]✓ Las pruebas pasan.[/]")
-            return True
+            return fin(True, "pasan")
         if r.codigo is None:
             primera = r.contenido.splitlines()[0] if r.contenido else ""
             c.print(f"[yellow]No se pudieron ejecutar las pruebas:[/] {_seguro(estado.redactor, primera)}")
-            return True
+            return fin(True, "paradas")
         if ronda == total:
             c.print(f"[yellow]Las pruebas siguen fallando tras {total} rondas.[/] Revisa el último fallo.")
-            return True
+            return fin(True, "fallan")
         ronda += 1
         c.print(f"[yellow]Las pruebas fallan (código {r.codigo}); ronda de corrección {ronda} de {total}.[/]")
         comando_ = estado.comando_pruebas()
@@ -1150,10 +1195,10 @@ async def bucle_pruebas(estado: Estado) -> bool:
         resultado = await _turno(estado, mensaje_fallo(ronda, total, texto_cmd, r.contenido))
         if resultado is None or not resultado.ok:
             c.print("[yellow]Bucle de pruebas parado: el turno de corrección no terminó bien.[/]")
-            return False
+            return fin(False, "paradas")
         if not estado.cambios.hubo_cambios_en_turno():
             c.print("[yellow]Bucle de pruebas parado: el modelo no cambió ningún archivo.[/]")
-            return True
+            return fin(True, "paradas")
 
 
 def avisar_contexto(estado: Estado) -> None:

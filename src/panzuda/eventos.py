@@ -33,6 +33,9 @@ class Bus:
     def fallos(self) -> list[str]:
         return list(self._fallos)
 
+    def anotar(self, fallo: str) -> None:
+        self._fallos.append(fallo)
+
     def suscribir(self, fn: Suscriptor) -> Callable[[], None]:
         self._suscriptores.append(fn)
 
