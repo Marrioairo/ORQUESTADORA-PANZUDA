@@ -3,7 +3,7 @@
     "id": "MISION-HARNESS-CONSOLA-001",
     "titulo": "Harness de agentes independiente para consola, con modelos propios",
     "fecha": "2026-12-16",
-    "estado": "F0 completada: spec docs/designs/2026-12-16-harness-consola.md aprobada por el usuario (2026-12-16). Siguiente: F1.",
+    "estado": "F0-F5.6, F8-F10.1 fusionadas; F11.0 y F11 en PR (#17, #18). F7 descartada (D9, 2026-12-21). Siguiente: F12 hooks y skills; después F13 servidor MCP y F6 integración con BUKI OS / Krishna Security.",
     "protocolo": "Protocolo de Factoría Spec-First y Modelo Elephant-Goldfish (EGM)",
     "repositorio": "https://github.com/Marrioairo/ORQUESTADORA-PANZUDA",
     "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión.",
@@ -314,6 +314,17 @@
       ],
       "recomendacion": "Comando /proveedor url y variable de entorno como alternativa; sin servicios intermedios.",
       "resuelta": "Comando /proveedor url <perfil> <url> en el REPL y variable de entorno como alternativa; sin servicios intermedios. (confirmada por el usuario con 'avanza', 2026-12-16)."
+    },
+    {
+      "id": "D9",
+      "pregunta": "¿Hace falta F7 (chat web y cola de trabajos, o agentes en paralelo comparando resultados al estilo stablyai/orca)?",
+      "opciones": [
+        "Chat web y cola de trabajos",
+        "Tareas paralelas en worktrees: el mismo prompt a varios modelos y elegir el mejor diff",
+        "Descartar F7"
+      ],
+      "recomendacion": "Descartar el chat web: las interfaces gráficas ya las cubren Claude Code y Antigravity, y el IDE VS Code y Antigravity; además, 'No es un dashboard web' y un servicio web añade superficie de ataque.",
+      "resuelta": "Descartar F7 entera (decisión del usuario, 2026-12-21). panzuda sigue la filosofía de un solo agente que avanza sin detenerse (cadena de respaldo F4.5/F4.6, bucle de pruebas F10, modo autónomo F11, sub-agentes con partes distintas F5). Lanzar varios agentes a la misma tarea multiplica tokens y, en ciberseguridad, el tráfico contra los objetivos sin garantizar un resultado mejor. Idea opcional para el futuro, no una fase: aislar una tarea en su propio worktree."
     }
   ],
   "primer_paso": "Responder D2-D6. Con esas respuestas se escribe la spec de F0 en docs/designs/, la revisa un Goldfish y empieza F1.",
