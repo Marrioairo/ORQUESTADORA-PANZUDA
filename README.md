@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija.
+**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija. Desde F10.1, el modelo consulta **git** (estado, diff, log) y tú confirmas sus cambios con `/commit`, en una rama por tarea si quieres, o de forma automática con `/git auto on`.
 
 | Fase | Contenido |
 |---|---|
@@ -27,6 +27,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F8 | Alcance obligatorio para las herramientas de red y registro de evidencias |
 | F9 | Modo privado por proyecto |
 | F10 | Registro de cambios, `/deshacer`, `/diff` y bucle de pruebas |
+| F10.1 | Integración con git: herramientas de lectura, `/commit`, auto-commit y `/rama` |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -162,6 +163,27 @@ Para trabajar con código o datos de clientes sin que salgan hacia una API en la
   - `/pruebas comando <cmd>` fija uno para la sesión, sin aceptación.
 - **`/pruebas auto [N]`** activa el bucle: tras un turno que cambió archivos, panzuda ejecuta las pruebas; si fallan, le pasa la salida al modelo para que corrija, hasta N rondas (3 por defecto), y vuelve a probar. Para si pasan, si el modelo no cambia nada, si deniegas la ejecución o con Ctrl+C. Cada ronda es un turno: `/deshacer` las revierte de una en una.
 
+### Git (F10.1)
+- **Herramientas del modelo:** `git_estado`, `git_diff` y `git_log`. Solo leen: no piden permiso, salvo una ruta sensible en `git_diff`. Los archivos sensibles (`.env`, claves…) no salen en el diff. No se ofrecen en `solo_lectura` ni a sub-agentes de solo lectura.
+- **`/commit [mensaje]`:** confirma **solo los archivos que cambió panzuda** (con `editar` o `escribir_archivo`) y que git ve modificados.
+  - Lo que tú tenías preparado no entra.
+  - Los archivos sensibles se omiten con aviso.
+  - Sin mensaje, el modelo propone uno (Conventional Commits en español) y eliges: `s`í, `e`ditar o `N`o.
+- **`/git auto on|off`:** tras cada turno con cambios, commit `panzuda: <tu petición>`, después del bucle de pruebas. En `main`, `master` o `trunk` ofrece crear `panzuda/AAAAMMDD-HHMMSS`. Un error lo desactiva.
+- **`/rama <nombre>`** crea una rama y cambia a ella. **`/git`** muestra la rama, el auto-commit y los pendientes.
+- **Qué no hace panzuda con git, por seguridad** (el modelo puede escribir dentro de `.git/` y del proyecto):
+  - **No ejecuta hooks** (tampoco `pre-commit`), ni fsmonitor, ni filtros (Git LFS, nbstripout…), ni textconv o diff externos, ni gpg.
+  - Sus commits **van sin firmar**. Fírmalos luego con `git commit --amend -S`.
+  - `/commit` se niega con archivos que usan un filtro: confírmalos a mano. Esos archivos pueden aparecer como modificados en `git_estado` sin estarlo.
+  - No usa git si `.git/config` (o un archivo incluido que esté dentro del proyecto) tiene claves que ejecutan programas.
+  - Tampoco si el repositorio cambió de ubicación durante la sesión (`.git` → `gitdir:`), ni si arrancas panzuda en una carpeta que contiene tu carpeta personal.
+  - Busca git y sus programas solo en directorios del PATH de fuera del proyecto. Necesita git 2.26 o posterior.
+- **Límites:**
+  - Solo conoce los archivos que cambió en esta sesión: ni los de `ejecutar_comando` ni los de antes de `/sesion nueva`.
+  - Un archivo editado también a mano entra entero, con aviso.
+  - Riesgo residual: un sub-agente con un comando aprobado podría cambiar `.git/config` entre la comprobación y la llamada a git.
+  - En Windows no se ha verificado que Git for Windows deje de buscar programas y DLL en el directorio actual.
+
 ### Alcance, evidencias y hallazgos (F8 y F8.1)
 - **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.
 
@@ -230,6 +252,9 @@ Con `-p` el texto final va a stdout y el progreso a stderr. Nunca pregunta: lo q
 | `/diff [todo]` | Cambios de panzuda del último turno o de toda la sesión. |
 | `/deshacer` | Revierte los archivos del último turno con cambios. |
 | `/pruebas` | Comando de pruebas y bucle. `/pruebas correr\|aceptar\|comando <cmd>\|auto [N\|off]`. |
+| `/git` | Repositorio: rama, auto-commit y pendientes. `/git auto on\|off`. |
+| `/commit [mensaje]` | Commit de los archivos que cambió panzuda; sin mensaje, lo propone el modelo. |
+| `/rama <nombre>` | Crea una rama de git y cambia a ella. |
 | `/compactar [N]` | Resume los turnos antiguos con el modelo activo y conserva los últimos N (2 por defecto). Avisa al 80 % del contexto. |
 | `/ayuda`, `/salir` | Ayuda y salida. |
 

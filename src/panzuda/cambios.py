@@ -30,6 +30,7 @@ class CambioArchivo:
 @dataclass
 class _Turno:
     entradas: dict[str, CambioArchivo] = field(default_factory=dict)  # por clave, en orden de primer cambio
+    numero: int = 0  # creciente; el de __init__ es el 0 (F10.1 §6.2)
 
     def con_cambios(self) -> list[CambioArchivo]:
         return [c for c in self.entradas.values() if c.final is not None]
@@ -67,18 +68,32 @@ class RegistroCambios:
         self._max_bytes = max_bytes
         self._lock = threading.Lock()
         self._pila: list[_Turno] = []  # turnos con alguna entrada (confirmada o en curso), del más antiguo al actual
+        self._siguiente = 1
         self._actual = _Turno()
+        # Rutas confirmadas por número de turno, sin recortar (F10.1 §6.1): /commit y el auto-commit las
+        # necesitan aunque el turno salga de la pila por los límites o por /deshacer.
+        self._tocadas: dict[int, dict[str, str]] = {}
 
     # --- turnos ---------------------------------------------------------------------------
 
+    def _nuevo(self) -> _Turno:
+        turno = _Turno(numero=self._siguiente)
+        self._siguiente += 1
+        return turno
+
     def nuevo_turno(self) -> None:
         with self._lock:
-            self._actual = _Turno()
+            self._actual = self._nuevo()
 
     def vaciar(self) -> None:
         with self._lock:
             self._pila = []
-            self._actual = _Turno()
+            self._tocadas = {}
+            self._actual = self._nuevo()
+
+    def siguiente_numero(self) -> int:
+        with self._lock:
+            return self._siguiente
 
     # --- escrituras ----------------------------------------------------------------------
 
@@ -100,6 +115,7 @@ class RegistroCambios:
             entrada = marca.turno.entradas[marca.clave]
             entrada.final = huella(escritos)
             entrada.en_curso -= 1
+            self._tocadas.setdefault(marca.turno.numero, {}).setdefault(marca.clave, entrada.rel)
             self._recortar()
 
     def anular(self, marca: Marca) -> None:
@@ -140,6 +156,24 @@ class RegistroCambios:
         with self._lock:
             turno = self._ultimo_turno()
             return [_copia(c) for c in turno.con_cambios()] if turno else None
+
+    def rutas_desde(self, numero: int) -> list[str]:
+        """Rutas confirmadas en los turnos con número ≥ ``numero``, en orden de primera aparición."""
+        with self._lock:
+            return self._rutas(lambda n: n >= numero)
+
+    def rutas_sesion(self) -> list[str]:
+        """Todas las rutas confirmadas desde el último vaciado, también las restauradas por /deshacer."""
+        with self._lock:
+            return self._rutas(lambda _n: True)
+
+    def _rutas(self, incluir: Callable[[int], bool]) -> list[str]:
+        vistas: dict[str, str] = {}
+        for numero in sorted(self._tocadas):
+            if incluir(numero):
+                for clave, rel in self._tocadas[numero].items():
+                    vistas.setdefault(clave, rel)
+        return list(vistas.values())
 
     def sesion(self) -> list[CambioArchivo]:
         """Por archivo: el original más antiguo y el final más reciente."""

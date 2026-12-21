@@ -18,7 +18,7 @@ from typing import TypeVar
 from rich.console import Console
 from rich.markup import escape
 
-from panzuda import informe, sesiones
+from panzuda import comandos_git, informe, sesiones
 from panzuda.alcance import Alcance, ErrorAlcance, RegistroHuellas, cargar_alcance, ruta_huellas
 from panzuda.cambios import CambioArchivo, RegistroCambios
 from panzuda.config import (
@@ -53,10 +53,12 @@ from panzuda.conversacion import (
     truncar_extremos,
 )
 from panzuda.evidencias import Evidencias
+from panzuda.git import EstadoGit
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
 from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
 from panzuda.herramientas.ejecucion import TIMEOUT_DEFECTO
 from panzuda.herramientas.escritura import diff_unificado
+from panzuda.herramientas.git import sin_git
 from panzuda.herramientas.hallazgos import registrar_hallazgo
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp, mensaje_bloqueo_mcp
@@ -107,6 +109,10 @@ Comandos:
   /deshacer                  revierte los archivos del último turno con cambios (repítelo para retroceder)
   /pruebas                   comando de pruebas del proyecto y bucle automático
   /pruebas correr | aceptar | comando <cmd> | auto [N|off]   ejecuta, acepta, fija o activa el bucle
+  /git                       repositorio git: rama, auto-commit y archivos de panzuda pendientes de commit
+  /git auto on|off           commit automático de los archivos de panzuda tras cada turno con cambios
+  /commit [mensaje]          commit de los archivos que cambió panzuda (sin mensaje, lo propone el modelo)
+  /rama <nombre>             crea una rama de git y cambia a ella
   /ayuda                     esta ayuda
   /salir                     termina (también Ctrl+D)
 Ctrl+C durante una respuesta la cancela sin cerrar la sesión. Alt+Enter inserta un salto de línea."""
@@ -197,6 +203,9 @@ class Estado:
         self.pruebas_archivo: ConfigPruebas | None = None
         self.pruebas_aceptado = False
         self.aceptaciones = Aceptaciones(sesiones.dir_datos() / "pruebas_aceptadas.json")
+        # F10.1: instantánea de confianza del repositorio (se toma antes del primer turno) y auto-commit.
+        self.git = EstadoGit()
+        self.git_auto = False
         self._cargar_pruebas()
         # F4: sesión (se crea el archivo con el primer turno), instrucciones del proyecto y contexto.
         self.dir_sesiones = dir_sesiones
@@ -602,13 +611,15 @@ class Estado:
             entorno_nombres=self.config.variables_protegidas(),
             entorno_patrones=tuple(self.config.entorno_excluir),
             cambios=self.cambios,
+            git=self.git,
         )
 
     def registro_activo(self):  # type: ignore[no-untyped-def]
         """En solo_lectura el modelo solo ve leer_archivo, listar y buscar: ni escritura, ni ejecución,
         ni delegar (F5 §2.9: el modo más restrictivo no gasta tokens en otros modelos)."""
         if self.politica.modo == "solo_lectura":
-            return Registro([h for h in self.registro.filtrar(("lectura",)).todas() if h.nombre != "delegar"])
+            lectura = Registro([h for h in self.registro.filtrar(("lectura",)).todas() if h.nombre != "delegar"])
+            return sin_git(lectura)  # F10.1 §7
         return self.registro
 
     def preparar(self, nombre: str, argumentos: dict[str, object]) -> tuple[str, Callable[[], bool] | None]:
@@ -900,7 +911,13 @@ async def comando(estado: Estado, linea: str) -> bool:
         elif nombre == "/informe":
             _cmd_informe(estado, linea.strip().split(maxsplit=1)[1:])
         elif nombre == "/deshacer":
-            _cmd_deshacer(estado, args)
+            await _cmd_deshacer(estado, args)
+        elif nombre == "/commit":
+            await comandos_git.cmd_commit(estado, "".join(linea.strip().split(maxsplit=1)[1:]))
+        elif nombre == "/git":
+            await comandos_git.cmd_git(estado, [a.lower() for a in args])
+        elif nombre == "/rama":
+            await comandos_git.cmd_rama(estado, args)
         elif nombre == "/diff":
             _cmd_diff(estado, args)
         elif nombre == "/pruebas":
@@ -912,7 +929,7 @@ async def comando(estado: Estado, linea: str) -> bool:
     return True
 
 
-def _cmd_deshacer(estado: Estado, args: list[str]) -> None:
+async def _cmd_deshacer(estado: Estado, args: list[str]) -> None:
     c = estado.consola
     if args:
         c.print("Uso: /deshacer")
@@ -927,6 +944,7 @@ def _cmd_deshacer(estado: Estado, args: list[str]) -> None:
         c.print(f"[yellow]  ✗ saltado[/] {_seguro(estado.redactor, rel)}: {_seguro(estado.redactor, motivo)}")
     if informe_.restaurados:
         estado.anotar_deshecho(informe_.restaurados)
+        await comandos_git.auto_commit_deshacer(estado, informe_.restaurados)
 
 
 def _texto_de(datos: bytes) -> str | None:
@@ -1596,16 +1614,14 @@ def detener_arrancados(estado: Estado) -> None:
 
 
 async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
-    """Un turno del usuario y, si está activo y el turno cambió archivos, el bucle de pruebas (F10 §2.6)."""
+    """Un turno del usuario; si está activo y el turno cambió archivos, el bucle de pruebas (F10 §2.6) y,
+    con /git auto, el commit de todo lo cambiado en el turno y sus rondas de corrección (F10.1 §6.1)."""
+    numero = estado.cambios.siguiente_numero()
     resultado = await _turno(estado, entrada)
-    if (
-        resultado is not None
-        and resultado.ok
-        and estado.pruebas_auto
-        and estado.cambios.hubo_cambios_en_turno()
-        and estado.comando_pruebas() is not None
-    ):
-        await bucle_pruebas(estado)
+    bien = resultado is not None and resultado.ok
+    if bien and estado.pruebas_auto and estado.cambios.hubo_cambios_en_turno() and estado.comando_pruebas() is not None:
+        bien = await bucle_pruebas(estado)
+    await comandos_git.auto_commit_turno(estado, numero, bien, entrada)
     return resultado
 
 
@@ -1634,6 +1650,7 @@ async def _turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
         if nota and estado.nota_pendiente is None:
             estado.nota_pendiente, estado._deshechos = nota, deshechos
 
+    await estado.git.preparar(estado.contexto())  # F10.1 §6 B2: antes de que el modelo actúe
     estado.cambios.nuevo_turno()
     try:
         resultado, cancelado = await ejecutar_cancelable(
@@ -1671,6 +1688,13 @@ async def correr_pruebas(
     estado: Estado, recortar: Callable[[str], str] = truncar_extremos
 ) -> ResultadoEjecucion | None:
     """Ejecuta el comando de pruebas con la política (§2.6). None si no hay comando, no se puede o se canceló."""
+    return (await _correr_pruebas(estado, recortar))[0]
+
+
+async def _correr_pruebas(
+    estado: Estado, recortar: Callable[[str], str] = truncar_extremos
+) -> tuple[ResultadoEjecucion | None, bool]:
+    """Como correr_pruebas, y además si se canceló con Ctrl+C (F10.1 §6.3)."""
     c = estado.consola
     activo = estado.comando_pruebas()
     if activo is None:
@@ -1679,10 +1703,10 @@ async def correr_pruebas(
             f"[yellow]No hay comando de pruebas activo{escape(propuesto)}.[/] "
             "Define .panzuda/pruebas.toml o usa /pruebas comando <cmd>."
         )
-        return None
+        return None, False
     if estado.registro_activo().obtener("ejecutar_comando") is None:
         c.print("[yellow]El modo solo_lectura no ejecuta comandos; cambia el modo con /permisos.[/]")
-        return None
+        return None, False
     comando_, timeout, _origen = activo
     pintor = Pintor(c, estado.redactor)
     coro = estado.conversacion.ejecutar_herramienta(
@@ -1692,8 +1716,8 @@ async def correr_pruebas(
     pintor.cerrar()
     if cancelado or r is None:
         c.print("[yellow]Pruebas canceladas.[/]")
-        return None
-    return r
+        return None, True
+    return r, False
 
 
 def mensaje_fallo(ronda: int, total: int, comando_: str, contenido: str) -> str:
@@ -1703,28 +1727,31 @@ def mensaje_fallo(ronda: int, total: int, comando_: str, contenido: str) -> str:
     )
 
 
-async def bucle_pruebas(estado: Estado) -> None:
-    """Ejecuta las pruebas y, si fallan, pide la corrección al modelo, hasta N correcciones (§2.6)."""
+async def bucle_pruebas(estado: Estado) -> bool:
+    """Ejecuta las pruebas y, si fallan, pide la corrección al modelo, hasta N correcciones (§2.6).
+
+    Devuelve False solo si las pruebas se cancelaron o una ronda de corrección no terminó bien (F10.1 §6.3).
+    """
     c = estado.consola
     total, ronda = estado.pruebas_auto, 0
     while True:
-        r = await correr_pruebas(estado)
+        r, cancelado = await _correr_pruebas(estado)
         if r is None:
             c.print("[yellow]Bucle de pruebas parado.[/]")
-            return
+            return not cancelado
         if not r.ejecutada:
             c.print("[yellow]Bucle de pruebas parado: las pruebas no se ejecutaron.[/]")
-            return
+            return True
         if r.codigo == 0:
             c.print("[green]✓ Las pruebas pasan.[/]")
-            return
+            return True
         if r.codigo is None:
             primera = r.contenido.splitlines()[0] if r.contenido else ""
             c.print(f"[yellow]No se pudieron ejecutar las pruebas:[/] {_seguro(estado.redactor, primera)}")
-            return
+            return True
         if ronda == total:
             c.print(f"[yellow]Las pruebas siguen fallando tras {total} rondas.[/] Revisa el último fallo.")
-            return
+            return True
         ronda += 1
         c.print(f"[yellow]Las pruebas fallan (código {r.codigo}); ronda de corrección {ronda} de {total}.[/]")
         comando_ = estado.comando_pruebas()
@@ -1732,10 +1759,10 @@ async def bucle_pruebas(estado: Estado) -> None:
         resultado = await _turno(estado, mensaje_fallo(ronda, total, texto_cmd, r.contenido))
         if resultado is None or not resultado.ok:
             c.print("[yellow]Bucle de pruebas parado: el turno de corrección no terminó bien.[/]")
-            return
+            return False
         if not estado.cambios.hubo_cambios_en_turno():
             c.print("[yellow]Bucle de pruebas parado: el modelo no cambió ningún archivo.[/]")
-            return
+            return True
 
 
 def avisar_contexto(estado: Estado) -> None:
