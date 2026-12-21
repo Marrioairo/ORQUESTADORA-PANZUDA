@@ -337,6 +337,7 @@ COMANDOS = [
     "/model", "/proveedor", "/tools", "/permisos", "/sesion", "/privacidad", "/contexto", "/compactar",
     "/agentes", "/mcp", "/alcance", "/evidencias", "/hallazgos", "/informe", "/deshacer", "/commit",
     "/git", "/rama", "/diff", "/pruebas",
+    "/plan", "/auto",  # F11 §7.4: inventario ampliado, la comparación sigue siendo exacta
 ]  # fmt: skip
 
 

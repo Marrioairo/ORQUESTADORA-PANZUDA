@@ -16,6 +16,7 @@ def cmd_tools(estado: repl.Estado) -> None:
         return
     c.print(
         f"Herramientas (modo {escape(modo)}, permisos {escape(estado.politica.modo)}, "
+        f"{'modo plan, ' if estado.modo_plan else ''}"
         f"directorio {escape(str(estado.confinamiento.raiz))}):"
     )
     for h in estado.registro_activo().todas():

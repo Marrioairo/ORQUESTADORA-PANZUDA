@@ -9,8 +9,9 @@ from typing import Any, TextIO
 
 from rich.markup import escape
 
+from panzuda import plan
 from panzuda.config import ErrorConfig
-from panzuda.eventos import TurnoIniciado, TurnoTerminado
+from panzuda.eventos import TurnoCancelado, TurnoIniciado, TurnoTerminado
 from panzuda.mensajes import ErrorProveedor
 from panzuda.proveedores import Provider
 from panzuda.repl import Estado, Pintor, al_evento, avisar_contexto, mostrar_error, visible
@@ -82,20 +83,31 @@ async def ejecutar(estado: Estado, tarea: str, salida: TextIO, timeout: float | 
 
 
 async def _turno(estado: Estado, proveedor: Provider, tarea: str, salida: TextIO, timeout: float | None) -> int:
-    """Un turno de -p entre TurnoIniciado y TurnoTerminado (ok solo con código 0; F11.0 §7 Minor 5)."""
+    """Un turno de -p entre TurnoIniciado y TurnoTerminado (ok solo con código 0; F11.0 §7 Minor 5).
+
+    Con --plan, la tarea lleva el prefijo del modo plan (F11 §2.2). Solo una CancelledError emite TurnoCancelado;
+    agotar --timeout es un fallo (F11 §7.1 R2-M1)."""
     estado.turnos += 1
     id_ = estado.turnos
+    if estado.modo_plan:
+        tarea = plan.entrada_plan(tarea)
     estado.eventos.emitir(TurnoIniciado(id_, tarea, "no_interactivo"))
     codigo: int | None = None
+    cancelado = False
     try:
-        codigo = await _turno_sin_eventos(estado, proveedor, tarea, salida, timeout)
+        codigo = await _turno_sin_eventos(estado, proveedor, tarea, salida, timeout, id_)
         return codigo
+    except asyncio.CancelledError:
+        cancelado = True
+        raise
     finally:
+        if cancelado:
+            estado.eventos.emitir(TurnoCancelado(id_))
         estado.eventos.emitir(TurnoTerminado(id_, codigo == EXIT_OK))
 
 
 async def _turno_sin_eventos(
-    estado: Estado, proveedor: Provider, tarea: str, salida: TextIO, timeout: float | None
+    estado: Estado, proveedor: Provider, tarea: str, salida: TextIO, timeout: float | None, id_: int
 ) -> int:
     c = estado.consola
     pintor = Pintor(c, estado.redactor, mostrar_texto=False)
@@ -141,6 +153,8 @@ async def _turno_sin_eventos(
     texto = estado.redactor(resultado.texto)  # sin visible(): stdout debe servir a scripts (F4 §6)
     salida.write(texto if texto.endswith("\n") else texto + "\n")
     salida.flush()
+    if estado.modo_plan:
+        plan.proponer(estado, id_, resultado.texto)
     avisar_contexto(estado)
     return EXIT_OK
 

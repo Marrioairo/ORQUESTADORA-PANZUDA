@@ -90,3 +90,35 @@ class CommitHecho:
     rama: str
     rutas: tuple[str, ...]
     automatico: bool
+
+
+# --- F11: cancelación, modo plan y modo autónomo ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TurnoCancelado:
+    """Se emite justo antes del TurnoTerminado(ok=False) de un turno cancelado (F11 §7.1 R2-M1)."""
+
+    id: int
+
+
+@dataclass(frozen=True)
+class PlanPropuesto:
+    id: int
+    texto: str
+
+
+@dataclass(frozen=True)
+class AutoIniciado:
+    objetivo: str
+    max_turnos: int
+    max_minutos: int
+
+
+MotivoAuto = Literal["cumplido", "fallo", "sin_avances", "limite_turnos", "limite_tiempo", "cancelado", "sin_verificar"]
+
+
+@dataclass(frozen=True)
+class AutoTerminado:
+    motivo: MotivoAuto
+    turnos: int
