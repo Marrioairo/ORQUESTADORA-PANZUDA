@@ -1037,11 +1037,12 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
 
 
 def al_evento(estado: Estado, pintor: Callable[[object], None]) -> Callable[[object], None]:
-    """El Pintor recibe el evento original y el bus una copia: un suscriptor no puede alterar lo que se
-    ejecuta, se autoriza o se registra (F11.0 §7 M2)."""
+    """Pintor con el original; el bus, una copia que no altera lo que se ejecuta (F11.0 §7 M2)."""
 
     def avisar(evento: object) -> None:
         pintor(evento)
+        if not estado.eventos.tiene_suscriptores:
+            return  # sin nadie escuchando no se copia cada token (revisión de la diff, m1)
         try:
             copia = copy.deepcopy(evento)
         except Exception:  # noqa: BLE001 - un evento que no se puede copiar no llega al bus

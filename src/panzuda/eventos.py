@@ -33,6 +33,10 @@ class Bus:
     def fallos(self) -> list[str]:
         return list(self._fallos)
 
+    @property
+    def tiene_suscriptores(self) -> bool:
+        return bool(self._suscriptores)
+
     def anotar(self, fallo: str) -> None:
         self._fallos.append(fallo)
 

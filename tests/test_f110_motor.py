@@ -140,7 +140,7 @@ from panzuda import repl as repl_mod  # noqa: E402
 from panzuda.comandos import Comando, construir  # noqa: E402
 from panzuda.conversacion import EjecucionHerramienta, ResultadoHerramienta  # noqa: E402
 from panzuda.eventos import CommitHecho, PruebasTerminadas, TurnoIniciado, TurnoTerminado  # noqa: E402
-from panzuda.mensajes import Fin  # noqa: E402
+from panzuda.mensajes import Fin, TextoDelta  # noqa: E402
 from panzuda.no_interactivo import ejecutar  # noqa: E402
 from panzuda.proveedores.simulado import Colgar, ProveedorSimulado  # noqa: E402
 from panzuda.repl import AYUDA, comando, turno  # noqa: E402
@@ -396,3 +396,53 @@ async def test_el_pintor_recibe_el_evento_antes_que_el_bus(tmp_path: Path) -> No
     estado.eventos.suscribir(mira)
     await turno(estado, "crea a")
     assert vistos == [True]
+
+
+def test_bus_sabe_si_tiene_suscriptores() -> None:
+    bus = Bus()
+    assert not bus.tiene_suscriptores
+    quitar = bus.suscribir(lambda _e: None)
+    assert bus.tiene_suscriptores
+    quitar()
+    assert not bus.tiene_suscriptores
+
+
+async def test_sin_suscriptores_no_se_copian_eventos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import copy
+
+    copias: list[object] = []
+    original = copy.deepcopy
+
+    def contar(x, *a, **kw):  # type: ignore[no-untyped-def]
+        if isinstance(x, EjecucionHerramienta | ResultadoHerramienta | TextoDelta):  # solo eventos
+            copias.append(x)
+        return original(x, *a, **kw)
+
+    estado, _salida, _s, _p = estado_repo(tmp_path, guion_escribe("a.txt", "a\n"))
+    monkeypatch.setattr(repl_mod.copy, "deepcopy", contar)
+    await turno(estado, "crea a")
+    assert copias == []
+    assert (estado.confinamiento.raiz / "a.txt").exists()
+
+
+async def test_pruebas_manuales_no_emiten_pruebas_terminadas(tmp_path: Path) -> None:
+    script = tmp_path / "ok.py"
+    script.write_text("pass\n", encoding="utf-8")
+    estado, _salida, _s, _p = estado_repo(tmp_path, [])
+    await comando(estado, f"/pruebas comando {cmd_python(script)}")
+    eventos = captura(estado, (PruebasTerminadas,))
+    await comando(estado, "/pruebas correr")
+    assert eventos == []
+
+
+async def test_ronda_de_correccion_fallida_emite_paradas(tmp_path: Path) -> None:
+    from panzuda.mensajes import ErrorProveedor
+
+    script, _c = _script_falla(tmp_path)
+    guion = guion_escribe("a.txt", "a\n") + [[ErrorProveedor("red", "caído")]]
+    estado, _salida, _s, _p = estado_repo(tmp_path, guion)
+    await comando(estado, f"/pruebas comando {cmd_python(script)}")
+    await comando(estado, "/pruebas auto 2")
+    eventos = captura(estado, SESION)
+    await turno(estado, "crea a")
+    assert eventos[1:] == [PruebasTerminadas("paradas", 1), TurnoTerminado(1, False)]
