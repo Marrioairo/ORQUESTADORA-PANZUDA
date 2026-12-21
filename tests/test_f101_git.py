@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -275,11 +276,24 @@ async def test_submodulo_con_filtro_no_ejecuta_nada(tmp_path: Path) -> None:
 # --- B2: redirección del repositorio ---------------------------------------------------------------
 
 
+def borrar_arbol(ruta: Path) -> None:
+    """rmtree que también borra los objetos de git, de solo lectura en Windows."""
+
+    def quitar_solo_lectura(funcion, camino, _exc):  # noqa: ANN001
+        os.chmod(camino, stat.S_IWRITE)
+        funcion(camino)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(ruta, onexc=quitar_solo_lectura)
+    else:
+        shutil.rmtree(ruta, onerror=quitar_solo_lectura)
+
+
 async def test_gitdir_a_repo_externo_se_rechaza(tmp_path: Path) -> None:
     raiz = crear_repo(tmp_path / "proy")
     ctx = await preparado(raiz)
     externo = crear_repo(tmp_path / "externo")
-    shutil.rmtree(raiz / ".git")
+    borrar_arbol(raiz / ".git")
     (raiz / ".git").write_text(f"gitdir: {externo / '.git'}\n", encoding="utf-8")
     with pytest.raises(ErrorGit, match="cambió de ubicación"):
         await GIT_LOG.ejecutar({}, ctx)
