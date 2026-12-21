@@ -85,3 +85,9 @@ Los cinco patrones que más rondas de revisión costaron. Cada spec con superfic
 32. En las esperas largas (suite completa, CI, revisiones), da un aviso breve de progreso. El silencio de más de unos minutos se interpreta como un fallo. Origen: conversación de F10.
 33. Antes de decir que algo está terminado, ejecuta la suite completa en **todas** las versiones de Python soportadas y el linter, y declara qué plataformas no verificaste (QA-01, QA-04/05).
 34. Nunca abras un PR ni fusiones sin preguntar. Al terminar una fase, resume lo verificado y lo no verificado, y pregunta.
+
+## I. Añadidas en F11.0 y F11
+35. **Ejecuta las comprobaciones con las órdenes exactas de la CI** (por ejemplo, `ruff check .` y `ruff format --check .` sobre todo el repositorio), no con una versión recortada (`src tests`). ruff también formatea los bloques de Python dentro de los `.md` de las specs. Origen: revisión de la diff de F11.0, Major M1.
+36. **Una prueba con `monkeypatch` sobre una función de la biblioteca estándar** (`copy.deepcopy`) debe filtrar por el objeto que le interesa: otras partes, como el proveedor simulado, también la usan. Comprueba con una mutación que la prueba detecta el fallo que busca. Origen: F11.0, `test_sin_suscriptores_no_se_copian_eventos`.
+37. **El prompt de sistema depende del registro de herramientas activo** (`conversacion.sistema()`). Una spec no puede prometer que no cambia si cambia el registro. Origen: revisión de la spec de F11, M1.
+38. **Una función que devuelve `None` para casos distintos** (cancelado, sin modelo, error) no sirve para decidir qué hacer después. Exige una señal explícita (evento o campo) antes de construir lógica encima. Origen: revisión de la spec de F11, M2.
