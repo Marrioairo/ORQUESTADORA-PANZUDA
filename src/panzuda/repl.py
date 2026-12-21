@@ -3,26 +3,24 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
-import secrets
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypeVar
 
 from rich.console import Console
 from rich.markup import escape
 
-from panzuda import comandos_git, informe, sesiones
-from panzuda.alcance import Alcance, ErrorAlcance, RegistroHuellas, cargar_alcance, ruta_huellas
-from panzuda.cambios import CambioArchivo, RegistroCambios
+from panzuda import comandos, comandos_git, sesiones
+from panzuda.alcance import Alcance, RegistroHuellas, cargar_alcance, ruta_huellas
+from panzuda.cambios import RegistroCambios
 from panzuda.config import (
-    MODOS_PERMISOS,
     Config,
     ErrorConfig,
     Perfil,
@@ -31,14 +29,10 @@ from panzuda.config import (
     validar_url,
 )
 from panzuda.contexto import (
-    FalloCompactar,
     Instrucciones,
-    NadaQueCompactar,
     cargar_instrucciones,
-    compactar,
     debe_avisar,
     estimar_tokens,
-    inicios_de_turno,
 )
 from panzuda.conversacion import (
     AvisoEvidencia,
@@ -57,7 +51,6 @@ from panzuda.git import EstadoGit
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
 from panzuda.herramientas.cli import ErrorPlantilla, herramienta_cli, resolver_programa, validar_programa
 from panzuda.herramientas.ejecucion import TIMEOUT_DEFECTO
-from panzuda.herramientas.escritura import diff_unificado
 from panzuda.herramientas.git import sin_git
 from panzuda.herramientas.hallazgos import registrar_hallazgo
 from panzuda.herramientas.rutas import Confinamiento
@@ -66,19 +59,16 @@ from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, R
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
 from panzuda.privacidad import (
     ARCHIVO_PROYECTO,
-    DESCRIPCION,
-    NIVELES,
     cargar_nivel_proyecto,
-    clase_perfil,
     mas_restrictivo,
     rango,
 )
-from panzuda.proveedores import ErrorListado, Provider, crear_proveedor
+from panzuda.proveedores import Provider, crear_proveedor
 from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
-from panzuda.pruebas_proyecto import Aceptaciones, ConfigPruebas, cargar_pruebas, validar_comando
-from panzuda.seguridad import Redactor, host_de
+from panzuda.pruebas_proyecto import Aceptaciones, ConfigPruebas, cargar_pruebas
+from panzuda.seguridad import Redactor
 from panzuda.sesiones import DatosSesion, ErrorSesion, Sesion
-from panzuda.subagentes import Delegador, EventoSubagente, FinSubagente, InicioSubagente, roles
+from panzuda.subagentes import Delegador, EventoSubagente, FinSubagente, InicioSubagente
 
 T = TypeVar("T")
 
@@ -875,180 +865,21 @@ async def ejecutar_cancelable(coro: Awaitable[T]) -> tuple[T | None, bool]:
 async def comando(estado: Estado, linea: str) -> bool:
     """Ejecuta un comando de barra. Devuelve False si hay que salir."""
     c = estado.consola
-    partes = linea.split()
-    nombre, args = partes[0].lower(), partes[1:]
+    nombre = linea.split()[0].lower()
     try:
         if nombre in ("/salir", "/exit", "/quit"):
             return False
         if nombre in ("/ayuda", "/help"):
             c.print(AYUDA, markup=False, highlight=False)
-        elif nombre == "/model":
-            await _cmd_model(estado, args)
-        elif nombre == "/proveedor":
-            _cmd_proveedor(estado, args)
-        elif nombre == "/tools":
-            _cmd_tools(estado)
-        elif nombre == "/permisos":
-            await _cmd_permisos(estado, args)
-        elif nombre == "/sesion":
-            await _cmd_sesion(estado, args)
-        elif nombre == "/privacidad":
-            await _cmd_privacidad(estado, args)
-        elif nombre == "/contexto":
-            _cmd_contexto(estado, args)
-        elif nombre == "/compactar":
-            await _cmd_compactar(estado, args)
-        elif nombre == "/agentes":
-            _cmd_agentes(estado)
-        elif nombre == "/mcp":
-            await _cmd_mcp(estado, args)
-        elif nombre == "/alcance":
-            await _cmd_alcance(estado, linea.strip().split(maxsplit=2)[1:])
-        elif nombre == "/evidencias":
-            _cmd_evidencias(estado)
-        elif nombre == "/hallazgos":
-            _cmd_hallazgos(estado)
-        elif nombre == "/informe":
-            _cmd_informe(estado, linea.strip().split(maxsplit=1)[1:])
-        elif nombre == "/deshacer":
-            await _cmd_deshacer(estado, args)
-        elif nombre == "/commit":
-            await comandos_git.cmd_commit(estado, "".join(linea.strip().split(maxsplit=1)[1:]))
-        elif nombre == "/git":
-            await comandos_git.cmd_git(estado, [a.lower() for a in args])
-        elif nombre == "/rama":
-            await comandos_git.cmd_rama(estado, args)
-        elif nombre == "/diff":
-            _cmd_diff(estado, args)
-        elif nombre == "/pruebas":
-            await _cmd_pruebas(estado, linea.strip().split(maxsplit=2)[1:])
+        elif (registrado := comandos.tabla().get(nombre)) is not None:
+            resultado = registrado.ejecutar(estado, linea)
+            if inspect.isawaitable(resultado):
+                await resultado
         else:
             c.print(f"Comando desconocido: {escape(nombre)}. Escribe /ayuda.")
     except ErrorConfig as e:
         mostrar_error(c, estado.redactor, e)
     return True
-
-
-async def _cmd_deshacer(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if args:
-        c.print("Uso: /deshacer")
-        return
-    informe_ = estado.cambios.deshacer(estado.confinamiento)
-    if informe_.aviso:
-        c.print(f"[yellow]{escape(informe_.aviso[0].upper() + informe_.aviso[1:])}[/]")
-        return
-    for rel in informe_.restaurados:
-        c.print(f"[green]  ↶ restaurado[/] {_seguro(estado.redactor, rel)}")
-    for rel, motivo in informe_.saltados:
-        c.print(f"[yellow]  ✗ saltado[/] {_seguro(estado.redactor, rel)}: {_seguro(estado.redactor, motivo)}")
-    if informe_.restaurados:
-        estado.anotar_deshecho(informe_.restaurados)
-        await comandos_git.auto_commit_deshacer(estado, informe_.restaurados)
-
-
-def _texto_de(datos: bytes) -> str | None:
-    if b"\x00" in datos[:8192]:
-        return None
-    try:
-        return datos.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return None
-
-
-def _diff_de(estado: Estado, cambio: CambioArchivo) -> str:
-    """Diff entre el original y el contenido actual de un archivo (§2.3)."""
-    rel = cambio.rel
-    try:
-        actual: bytes | None = estado.confinamiento.resolver(rel).read_bytes()
-    except FileNotFoundError:
-        actual = None
-    except Exception as e:  # noqa: BLE001 - fuera del confinamiento, permisos…: se muestra y se sigue
-        return f"--- {rel}\n(no se puede leer: {e})"
-    if actual is None:
-        return f"--- a/{rel}\n+++ /dev/null\n(borrado)"
-    original = cambio.original or b""
-    if actual == original and cambio.original is not None:
-        return f"--- {rel}\n(sin cambios respecto al original)"
-    antes, despues = _texto_de(original), _texto_de(actual)
-    if antes is None or despues is None:
-        return f"--- {rel}\n(binario o no UTF-8)"
-    diff = diff_unificado(antes, despues, rel, nuevo=cambio.original is None)
-    return diff or f"--- {rel}\n(solo cambian los saltos de línea o el BOM)"
-
-
-def _cmd_diff(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if args not in ([], ["todo"]):
-        c.print("Uso: /diff [todo]")
-        return
-    cambios = estado.cambios.sesion() if args else (estado.cambios.ultimo() or [])
-    if not cambios:
-        c.print("No hay cambios de panzuda en esta sesión." if args else "No hay cambios de panzuda que mostrar.")
-        return
-    for cambio in cambios:
-        _pintar_vista(c, estado.redactor(_diff_de(estado, cambio)))
-
-
-async def _cmd_pruebas(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    sub = args[0].lower() if args else ""
-    if not sub:
-        activo = estado.comando_pruebas()
-        if activo:
-            comando_, timeout, origen = activo
-            c.print(
-                f"Comando de pruebas: [bold]{_seguro(estado.redactor, comando_)}[/] "
-                f"({_seguro(estado.redactor, origen)}) · tiempo máximo {timeout} s"
-            )
-        else:
-            c.print("No hay comando de pruebas activo. Define .panzuda/pruebas.toml o usa /pruebas comando <cmd>.")
-        archivo = estado.pruebas_archivo
-        if archivo is not None and not estado.pruebas_aceptado:
-            c.print(
-                f"Propuesto por el proyecto (sin aceptar): {_seguro(estado.redactor, archivo.comando)} "
-                f"({_seguro(estado.redactor, str(archivo.ruta))}). Acéptalo con /pruebas aceptar."
-            )
-        estado_auto = f"activado ({estado.pruebas_auto} rondas)" if estado.pruebas_auto else "desactivado"
-        c.print(f"Bucle automático: {estado_auto}")
-        return
-    if sub == "correr" and len(args) == 1:
-        r = await correr_pruebas(estado)
-        if r is not None and r.ejecutada:
-            _pintar_vista(c, r.contenido)
-        return
-    if sub == "aceptar" and len(args) == 1:
-        archivo = estado.pruebas_archivo
-        if archivo is None:
-            c.print("El proyecto no propone ningún comando de pruebas (.panzuda/pruebas.toml).")
-            return
-        estado.pruebas_aceptado = True  # el leído al arrancar, sin releer (§2.4, m-a)
-        try:
-            estado.aceptaciones.aceptar(archivo)
-        except OSError as e:
-            c.print(f"[yellow]Aceptado solo para esta sesión:[/] no se pudo guardar ({escape(str(e.strerror or e))}).")
-        c.print(f"Comando de pruebas aceptado: [bold]{_seguro(estado.redactor, archivo.comando)}[/]")
-        return
-    if sub == "comando" and len(args) == 2:
-        estado.pruebas_sesion = validar_comando(args[1], "/pruebas comando")
-        c.print(f"Comando de pruebas para esta sesión: [bold]{_seguro(estado.redactor, estado.pruebas_sesion)}[/]")
-        return
-    if sub == "auto":
-        valor = args[1].strip().lower() if len(args) == 2 else "3"
-        if valor == "off":
-            estado.pruebas_auto = 0
-            c.print("Bucle automático de pruebas desactivado.")
-            return
-        if estado.comando_pruebas() is None:
-            c.print("[yellow]No hay comando de pruebas activo:[/] define o acepta uno antes de activar el bucle.")
-            return
-        if not valor.isdigit() or not 1 <= int(valor) <= 10:
-            c.print("Uso: /pruebas auto [N|off], con N entre 1 y 10.")
-            return
-        estado.pruebas_auto = int(valor)
-        c.print(f"Bucle automático de pruebas activado: hasta {estado.pruebas_auto} rondas de corrección.")
-        return
-    c.print("Uso: /pruebas [correr | aceptar | comando <cmd> | auto [N|off]]")
 
 
 AVISO_SIN_RED = "sin marca de red: sus herramientas no pasan por el alcance (declara red = [] o red = [...])"
@@ -1072,33 +903,6 @@ def _resumen_alcance(estado: Estado, alcance: Alcance) -> None:
             c.print(f"  [yellow]MCP {escape(nombre)}: {escape(AVISO_SIN_RED)}[/]")
 
 
-async def _cmd_alcance(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if not args:
-        alcance = estado.politica.alcance
-        if alcance is None:
-            c.print("No hay alcance cargado: las herramientas de red están denegadas. Usa /alcance cargar <ruta>.")
-        else:
-            _resumen_alcance(estado, alcance)
-        return
-    if args[0] == "quitar" and len(args) == 1:
-        estado.quitar_alcance()
-        c.print("Alcance quitado: las herramientas de red quedan denegadas.")
-        return
-    if args[0] != "cargar" or len(args) != 2:
-        c.print("Uso: /alcance | /alcance cargar <ruta> | /alcance quitar")
-        return
-    try:
-        alcance, situacion = estado.preparar_alcance(Path(args[1]))
-    except ErrorAlcance as e:
-        mostrar_error(c, estado.redactor, f"alcance: {e}")
-        return
-    if not await confirmar_alcance(estado, alcance, situacion):
-        c.print("Alcance no cargado.")
-        return
-    estado.activar_alcance(alcance)
-
-
 def mostrar_carga_alcance(estado: Estado, alcance: Alcance, situacion: str) -> bool:
     """Resumen y aviso de huella. Devuelve True si se puede activar sin preguntar."""
     c = estado.consola
@@ -1120,424 +924,11 @@ async def confirmar_alcance(estado: Estado, alcance: Alcance, situacion: str) ->
     return respuesta.strip().lower() in ("s", "si", "sí", "y", "yes")
 
 
-def _cmd_evidencias(estado: Estado) -> None:
-    c = estado.consola
-    ev = estado.politica.evidencias
-    if ev is None:
-        c.print("No hay alcance cargado, así que no hay registro de evidencias.")
-        return
-    if not ev.ruta.exists():
-        c.print(f"Registro: {escape(str(ev.ruta))} (todavía sin líneas)")
-        return
-    try:
-        lineas = [x for x in ev.ruta.read_bytes().split(b"\n") if x]
-    except OSError as e:
-        c.print(f"[red]No se puede leer {escape(str(ev.ruta))}:[/] {escape(e.strerror or str(e))}")
-        return
-    c.print(f"Registro: {escape(str(ev.ruta))} ({len(lineas)} líneas)")
-    errores = ev.comprobar()
-    if not errores:
-        c.print("[green]Cadena verificada: sin errores.[/]")
-    for error in errores:
-        c.print(f"  [red]✗[/] {escape(error)}")
-
-
-def _directorio_alcance(estado: Estado) -> Path | None:
-    ev = estado.politica.evidencias
-    if ev is None or estado.politica.alcance is None:
-        estado.consola.print("No hay alcance cargado.")
-        return None
-    return ev.ruta.parent
-
-
-def _cmd_hallazgos(estado: Estado) -> None:
-    """F8.1 §2.7: los hallazgos de todas las cadenas del alcance cargado."""
-    directorio = _directorio_alcance(estado)
-    if directorio is None:
-        return
-    c = estado.consola
-    lista = informe.hallazgos(informe.leer_cadenas(directorio).cadenas)
-    if not lista:
-        c.print("Sin hallazgos registrados en este alcance.")
-        return
-    for h in lista:
-        r = h.registro
-        aviso = "⚠ " if h.cadena.errores else ""
-        texto = f"{aviso}[{r.get('severidad')}] {r.get('titulo', '')} · {r.get('objetivo', '')} · {informe.origen(h)}"
-        c.print(_seguro(estado.redactor, texto.replace("\n", " ")), emoji=False, highlight=False)
-
-
-def _cmd_informe(estado: Estado, args: list[str]) -> None:
-    """F8.1 §2.8: informe en Markdown; nunca sobrescribe."""
-    directorio = _directorio_alcance(estado)
-    alcance = estado.politica.alcance
-    if directorio is None or alcance is None:
-        return
-    c = estado.consola
-    lectura = informe.leer_cadenas(directorio)
-    texto = informe.generar_informe(alcance, lectura, datetime.now(UTC), estado.redactor)
-    if args:
-        ruta = Path(args[0].strip())
-    else:
-        ruta = directorio / f"informe-{datetime.now(UTC):%Y%m%d-%H%M%S}-{secrets.token_hex(2)}.md"
-    try:
-        if not args:
-            directorio.mkdir(parents=True, exist_ok=True, mode=0o700)
-        informe.escribir_informe(ruta, texto)
-    except FileExistsError:
-        c.print(f"[red]No se escribió el informe:[/] {escape(visible(str(ruta)))} ya existe.", emoji=False)
-        return
-    except OSError as e:
-        c.print(f"[red]No se pudo escribir el informe:[/] {escape(e.strerror or str(e))}")
-        return
-    n = len(informe.hallazgos(lectura.cadenas))
-    con_errores = sum(1 for cad in lectura.cadenas if cad.errores)
-    c.print(
-        f"Informe: {escape(visible(str(ruta)))} ({n} hallazgos; {con_errores} cadenas con errores)",
-        highlight=False,
-        emoji=False,
-    )
-
-
-async def _cmd_model(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if not args:
-        if not estado.config.perfiles:
-            c.print(f"No hay perfiles. Configúralos en {escape(str(estado.config.ruta))}.")
-            return
-        c.print(f"Modelo activo: [bold]{escape(estado.etiqueta)}[/]")
-        for nombre, perfil in sorted(estado.config.perfiles.items()):
-            modelos = ", ".join(perfil.modelos) or "(sin lista; usa /model " + nombre + ")"
-            clase = _clase_de(estado, perfil)
-            bloqueo = "" if clase is None or estado.config.privacidad.permite(clase) else " (bloqueado por privacidad)"
-            c.print(f"  [cyan]{escape(nombre)}[/] ({perfil.tipo}): {escape(modelos)}{escape(bloqueo)}")
-        return
-    objetivo = args[0]
-    if ":" not in objetivo:
-        if objetivo not in estado.config.perfiles:
-            raise ErrorConfig(f"no existe el perfil '{objetivo}'.")
-        try:
-            modelos = await estado.proveedor(objetivo).listar_modelos()
-        except ErrorListado as e:
-            mostrar_error(c, estado.redactor, e.error)
-            return
-        c.print(f"Modelos en '{escape(objetivo)}': {escape(', '.join(modelos)) or '(ninguno)'}")
-        return
-    estado.elegir_modelo(objetivo)
-    perfil = estado.config.perfiles[estado.perfil or ""]
-    aviso = ""
-    if perfil.modelos and estado.modelo not in perfil.modelos:
-        aviso = " (no está en la lista del perfil; se intentará igualmente)"
-    c.print(f"Modelo activo: [bold]{escape(estado.etiqueta)}[/]{escape(aviso)}. Historial conservado.")
-
-
-def _clase_de(estado: Estado, perfil: Perfil) -> str | None:
-    """Clase del perfil con su URL actual, o None si aún no tiene URL."""
-    try:
-        return clase_perfil(perfil, perfil.resolver_url(estado.urls.get(perfil.nombre)))
-    except ErrorConfig:
-        return None
-
-
-async def _cmd_privacidad(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    privacidad = estado.config.privacidad
-    if len(args) > 1 or (args and args[0].lower() not in NIVELES):
-        c.print(escape(f"Uso: /privacidad [{' | '.join(NIVELES)}]"))
-        return
-    if args:
-        anterior = privacidad.nivel
-        aviso = privacidad.fijar(args[0].lower())  # ErrorPrivacidad (ErrorConfig) si baja del suelo
-        c.print(f"Modo privado: [bold]{privacidad.nivel}[/].")
-        if aviso:
-            c.print(f"[yellow]Aviso:[/] {escape(aviso)}")
-        if rango(privacidad.nivel) > rango(anterior):
-            for texto in await estado.aplicar_nivel():
-                c.print(f"[yellow]Aviso:[/] {escape(texto)}")
-        return
-    c.print(
-        f"Modo privado: [bold]{privacidad.nivel}[/] · suelo {privacidad.suelo} "
-        f"({_seguro(estado.redactor, privacidad.origen)})"
-    )
-
-    def fila(que: str, clase: str | None, detalle: str = "") -> None:
-        if clase is None:
-            c.print(f"  {escape(que)}: sin URL")
-            return
-        marca = "permitido" if privacidad.permite(clase) else "[red]bloqueado[/]"
-        c.print(f"  {escape(que)}: {DESCRIPCION[clase]}{escape(detalle)} · {marca}")
-
-    for nombre, perfil in sorted(estado.config.perfiles.items()):
-        try:
-            url = perfil.resolver_url(estado.urls.get(nombre))
-        except ErrorConfig:
-            fila(f"perfil {nombre}", None)
-            continue
-        host = host_de(url) or "?"
-        fila(f"perfil {nombre}", clase_perfil(perfil, url), f" ({host})")
-    for rol in roles(estado.config).values():
-        if rol.externo:
-            fila(f"agente externo {rol.nombre}", rol.ubicacion)
-    for nombre, decl in estado.config.mcp.items():
-        fila(f"MCP {nombre}", decl.ubicacion)
-
-
-def _cmd_tools(estado: Estado) -> None:
-    c = estado.consola
-    modo = estado.config.perfiles[estado.perfil].herramientas if estado.perfil else "nativo"
-    if modo == "ninguno":
-        c.print(f"El perfil '{escape(estado.perfil or '')}' tiene herramientas = \"ninguno\": solo chat.")
-        return
-    c.print(
-        f"Herramientas (modo {escape(modo)}, permisos {escape(estado.politica.modo)}, "
-        f"directorio {escape(str(estado.confinamiento.raiz))}):"
-    )
-    for h in estado.registro_activo().todas():
-        origen = "" if h.origen == "integrada" else f", {h.origen}"
-        red = " [red]" if h.objetivos_red is not None else ""
-        c.print(
-            f"  [cyan]{escape(h.nombre)}[/] [dim]({h.categoria}{escape(origen)})[/]{escape(red)} "
-            f"{escape(visible(h.descripcion))}"
-        )
-
-
-async def _cmd_mcp(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if args and args[0] == "conectar":
-        if len(args) != 2 or args[1] not in estado.config.mcp:
-            c.print(f"Uso: /mcp conectar <servidor> ({escape(', '.join(estado.config.mcp) or 'no hay servidores')})")
-            return
-        _, cancelado = await ejecutar_cancelable(estado.conectar_mcp([args[1]]))
-        for aviso in estado.avisos_mcp:
-            c.print(f"[yellow]Aviso:[/] {_seguro(estado.redactor, aviso)}")
-        if cancelado:
-            c.print("Conexión cancelada.")
-        servidor = estado.servidores_mcp.get(args[1])
-        if servidor is not None and servidor.cliente is not None and servidor.cliente.estado == "conectado":
-            c.print(f"MCP '{escape(args[1])}': conectado, {len(servidor.herramientas)} herramientas.")
-        return
-    if args:
-        c.print("Uso: /mcp | /mcp conectar <servidor>")
-        return
-    if not estado.config.mcp:
-        c.print(escape("No hay servidores MCP. Decláralos en [mcp.<servidor>] de config.toml."))
-        return
-    for nombre, decl in estado.config.mcp.items():
-        servidor = estado.servidores_mcp.get(nombre)
-        cliente = servidor.cliente if servidor else None
-        situacion = cliente.estado if cliente else ("sin conectar" if decl.auto else "sin conectar (auto = false)")
-        c.print(f"[bold]{escape(nombre)}[/]: {_seguro(estado.redactor, situacion)}")
-        programa = cliente.programa if cliente and cliente.programa else decl.comando[0]
-        c.print(f"  programa: {_seguro(estado.redactor, programa)}")
-        if not decl.red_declarada:
-            c.print(f"  [yellow]{escape(AVISO_SIN_RED)}[/]")
-        if servidor and servidor.herramientas:
-            for n in servidor.herramientas:
-                h = estado.registro.obtener(n)
-                c.print(f"  [cyan]{escape(n)}[/] [dim]({h.categoria if h else '?'})[/]")
-        if cliente and cliente.errores.strip():
-            c.print("  últimos errores:")
-            for linea in cliente.errores.strip().splitlines()[-10:]:
-                c.print(f"    [dim]{_seguro(estado.redactor, linea)}[/]")
-
-
-def _cmd_agentes(estado: Estado) -> None:
-    c = estado.consola
-    c.print(escape("Roles para delegar (se cambian en [agentes.<rol>] de config.toml):"))
-    for rol in roles(estado.config).values():
-        if rol.externo:
-            c.print(
-                escape(
-                    f"  {rol.nombre}: externo: {rol.externo[0]} (brief por {rol.entrada}, máx. {rol.timeout_s} s)"
-                    f" — {rol.descripcion}"
-                )
-            )
-            continue
-        modelo = rol.modelo or f"{estado.etiqueta} (el activo)"
-        herramientas = ", ".join(rol.categorias) or "sin herramientas"
-        con_respaldo = rol.respaldo if rol.respaldo is not None else rol.modelo is None
-        respaldo = "con respaldo" if con_respaldo and estado.config.respaldo else "sin respaldo"
-        c.print(
-            escape(
-                f"  {rol.nombre}: {modelo} ({respaldo}) · {herramientas} · máx. {rol.max_pasos} pasos"
-                f" — {rol.descripcion}"
-            )
-        )
-    c.print(
-        escape("El modelo de cada rol recibe lo que lee el sub-agente: si es remoto, esos archivos salen del equipo.")
-    )
-    if estado.config.delegar_modelos:
-        c.print(escape(f"Modelos que el agente puede elegir: {', '.join(estado.config.delegar_modelos)}"))
-
-
-async def _cmd_sesion(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    sub = args[0].lower() if args else ""
-    try:
-        if not sub:
-            if not estado.guardar_sesion:
-                c.print("Esta ejecución no guarda la sesión (--sin-sesion).")
-            elif estado.sesion is None:
-                c.print("La sesión se guardará con el primer turno.")
-            else:
-                c.print(f"Sesión {escape(estado.sesion.id)} · {escape(str(estado.sesion.ruta))}")
-            c.print(f"Mensajes en el historial: {len(estado.conversacion.historial)}")
-        elif sub == "lista" and len(args) == 1:
-            filas = sesiones.resumen(sesiones.listar(estado.dir_sesiones)[:10])
-            if not filas:
-                c.print("No hay sesiones guardadas.")
-            for id_, raiz, primero in filas:
-                c.print(
-                    f"  [cyan]{escape(id_)}[/] [dim]{_seguro(estado.redactor, raiz)}[/] "
-                    f"{_seguro(estado.redactor, primero[:60])}",
-                    emoji=False,
-                )
-        elif sub == "nueva" and len(args) == 1:
-            estado.nueva_sesion()
-            c.print("Sesión nueva: historial vacío.")
-        elif sub == "borrar" and len(args) == 2:
-            estado.borrar_sesion(args[1])
-            c.print(f"Sesión {escape(args[1])} borrada.")
-        elif sub == "reanudar" and len(args) == 2:
-            datos = sesiones.leer(sesiones.ruta_de(args[1], estado.dir_sesiones))
-            avisos = estado.reanudar(datos)
-            avisos += await estado.aplicar_nivel()  # el suelo pudo subir: cierra los MCP no permitidos
-            for aviso in avisos:
-                c.print(f"[yellow]Aviso:[/] {_seguro(estado.redactor, aviso)}", emoji=False)
-            c.print(
-                f"Sesión {escape(datos.id)} reanudada: {len(datos.historial)} mensajes · modelo "
-                f"{escape(estado.etiqueta)}."
-            )
-        else:
-            c.print("Uso: /sesion [lista | nueva | reanudar <id> | borrar <id>]")
-    except (ErrorSesion, OSError) as e:
-        mostrar_error(c, estado.redactor, str(e))
-
-
-def _cmd_contexto(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if args and args[0].lower() == "recargar":
-        estado.recargar_instrucciones()
-    tokens, real = estado.tokens()
-    limite = estado.limite_contexto()
-    tipo = "según el último uso" if real else "estimados"
-    porcentaje = f" de {limite} ({tokens / limite:.0%})" if limite else " (el perfil no declara 'contexto')"
-    c.print(f"Tokens {tipo}: {tokens}{porcentaje}")
-    historial = estado.conversacion.historial
-    c.print(f"Mensajes: {len(historial)} · turnos: {len(inicios_de_turno(historial))}")
-    if estado.instrucciones:
-        extra = " (truncadas)" if estado.instrucciones.truncado else ""
-        nombre, n = escape(estado.instrucciones.nombre), len(estado.instrucciones.texto)
-        c.print(f"Instrucciones del proyecto: {nombre}, {n} caracteres{extra}")
-    else:
-        c.print(f"Instrucciones del proyecto: ninguna ({escape(', '.join(estado.config.instrucciones_proyecto))})")
-    uso = estado.sesion.uso if estado.sesion else {}
-    for etiqueta, (entrada, salida) in sorted(uso.items()):
-        linea = f"Uso de {etiqueta}: entrada {entrada} · salida {salida}"
-        coste = coste_estimado(estado.config, etiqueta, entrada, salida)
-        if coste is not None:
-            linea += f" · coste estimado ${coste:.4f}"
-        c.print(escape(linea))
-
-
 def coste_estimado(config: Config, etiqueta: str, entrada: int, salida: int) -> float | None:
     perfil = config.perfiles.get(etiqueta.split(":", 1)[0])
     if perfil is None or (perfil.precio_entrada is None and perfil.precio_salida is None):
         return None
     return entrada * (perfil.precio_entrada or 0) / 1e6 + salida * (perfil.precio_salida or 0) / 1e6
-
-
-async def _cmd_compactar(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if len(args) > 1 or (args and not args[0].isdigit()):
-        c.print("Uso: /compactar [N]  (N = turnos recientes que se conservan, por defecto 2)")
-        return
-    if not estado.perfil or not estado.modelo:
-        mostrar_error(c, estado.redactor, "No hay modelo activo para resumir. Elige uno con /model.")
-        return
-    conservar = int(args[0]) if args else 2
-    c.print("[dim]Compactando con el modelo activo…[/]")
-    try:
-        conversacion = estado.conversacion
-        resultado = await compactar(
-            conversacion.historial,
-            estado.proveedor(estado.perfil),
-            estado.modelo,
-            conservar,
-            estado.redactor,
-            resumen_previo=conversacion.resumen,
-            tarea_previa=conversacion.tarea,
-            limite_contexto=estado.limite_contexto(),
-        )
-    except NadaQueCompactar as e:
-        c.print(escape(str(e)) + ".")
-        return
-    except FalloCompactar as e:
-        mostrar_error(c, estado.redactor, e.error)
-        c.print("El historial no ha cambiado.")
-        return
-    except ErrorConfig as e:
-        mostrar_error(c, estado.redactor, e)
-        return
-    antes, _ = estado.tokens()
-    conversacion.historial = resultado.historial
-    # El resumen se redacta antes de entrar en el prompt y en el disco (F4 §4.3).
-    conversacion.resumen, conversacion.tarea = estado.redactor(resultado.resumen), estado.redactor(resultado.tarea)
-    estado.ultimo_uso = None
-    if resultado.uso is not None:
-        conversacion.uso_pendiente = Uso(
-            (conversacion.uso_pendiente.entrada if conversacion.uso_pendiente else 0) + resultado.uso.entrada,
-            (conversacion.uso_pendiente.salida if conversacion.uso_pendiente else 0) + resultado.uso.salida,
-        )
-    if estado.guardar_sesion and estado.sesion is not None and not estado.guardado_roto:
-        try:
-            estado.sesion.compactado(conversacion.historial, conversacion.resumen, conversacion.tarea)
-        except OSError as e:
-            estado.guardado_roto = True
-            mostrar_error(c, estado.redactor, f"No se pudo guardar la sesión ({e.strerror or e}); se deja de guardar.")
-    estado.persistir()  # el uso de la compactación (F4 §4.3)
-    despues, _ = estado.tokens()
-    c.print(
-        f"Compactado: {resultado.resumidos} mensajes resumidos; se conservan los últimos "
-        f"{resultado.conservados} turnos. Tokens: ~{antes} → ~{despues}."
-    )
-
-
-async def _cmd_permisos(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if not args:
-        for linea in estado.politica.describir():
-            c.print(f"  {escape(visible(estado.redactor(linea)))}")  # claves de sesión con argumentos MCP
-        return
-    modo = args[0].lower()
-    if len(args) != 1 or modo not in MODOS_PERMISOS:
-        c.print(f"Uso: /permisos [{' | '.join(MODOS_PERMISOS)}]")
-        return
-    if modo == "automatico" and estado.politica.modo != "automatico":
-        c.print(f"[bold yellow]Aviso:[/] {escape(AVISO_AUTOMATICO)}")
-        if estado.preguntar is None:
-            c.print("No hay consola interactiva para confirmarlo; el modo no cambia.")
-            return
-        try:
-            respuesta = await estado.preguntar("¿Pasar a automatico? [s/N] ")
-        except (KeyboardInterrupt, EOFError):
-            respuesta = ""
-        if respuesta.strip().lower() not in ("s", "si", "sí", "y", "yes"):
-            c.print(f"El modo sigue siendo {escape(estado.politica.modo)}.")
-            return
-    estado.politica.cambiar_modo(modo)
-    c.print(f"Modo de permisos: [bold]{escape(modo)}[/].")
-
-
-def _cmd_proveedor(estado: Estado, args: list[str]) -> None:
-    c = estado.consola
-    if len(args) == 3 and args[0] == "url":
-        estado.fijar_url(args[1], args[2])
-        c.print(f"URL de '{escape(args[1])}' actualizada para esta sesión.")
-    elif len(args) == 2 and args[0] == "arrancar":
-        _arrancar(estado, args[1])
-    else:
-        c.print("Uso: /proveedor url <perfil> <url> | /proveedor arrancar <perfil>")
 
 
 def _arrancar(estado: Estado, nombre: str) -> None:
