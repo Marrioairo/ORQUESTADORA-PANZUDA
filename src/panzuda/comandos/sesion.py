@@ -59,6 +59,7 @@ def cmd_contexto(estado: repl.Estado, args: list[str]) -> None:
     c = estado.consola
     if args and args[0].lower() == "recargar":
         estado.recargar_instrucciones()
+        estado.config.avisos.extend(a for a in estado.recargar_skills() if a not in estado.config.avisos)  # F12
     tokens, real = estado.tokens()
     limite = estado.limite_contexto()
     tipo = "según el último uso" if real else "estimados"

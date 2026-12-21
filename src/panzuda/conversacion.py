@@ -80,6 +80,8 @@ class OpcionesAgente:
     prompt_rol: str | None = None
     # Comando de pruebas activo (aceptado o de la sesión, F10 §2.4); None si no hay.
     pruebas: str | None = None
+    # Catálogo de skills (F12 §2.3), ya formado; None si no hay skills o la herramienta no se ofrece.
+    skills: str | None = None
 
 
 @dataclass
@@ -174,7 +176,7 @@ def sistema(raiz: str, opciones: OpcionesAgente | None, resumen: str | None = No
             "\nPara encargar una parte del trabajo a un sub-agente usa delegar. El sub-agente no ve esta "
             "conversación: escribe un brief autocontenido (objetivo, archivos y criterios de aceptación)."
         )
-    if nombres - {"leer_archivo", "listar", "buscar", "delegar"}:
+    if nombres - {"leer_archivo", "listar", "buscar", "delegar", "skill"}:
         texto += "\nEl usuario puede denegar cualquier escritura o comando; si lo hace, respeta su motivo."
     pruebas = getattr(opciones, "pruebas", None)
     if pruebas and "ejecutar_comando" in nombres:
@@ -187,6 +189,9 @@ def sistema(raiz: str, opciones: OpcionesAgente | None, resumen: str | None = No
     if opciones.instrucciones:
         nombre, contenido = opciones.instrucciones
         texto += f"\n\nInstrucciones del proyecto ({nombre}):\n{contenido}"
+    catalogo_skills = getattr(opciones, "skills", None)  # F12 §7 Minor 5: no va en el modo ninguno
+    if catalogo_skills:
+        texto += "\n\n" + catalogo_skills
     if resumen:
         texto += "\n\n" + resumen
     if opciones.modo == "json":  # el protocolo va al final, tras el resumen (F4 §4.3)

@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija. Desde F10.1, el modelo consulta **git** (estado, diff, log) y tú confirmas sus cambios con `/commit`, en una rama por tarea si quieres, o de forma automática con `/git auto on`. Desde F11, el **modo plan** investiga sin tocar nada y te propone un plan que apruebas, y el **modo autónomo** encadena turnos hacia un objetivo con límites de turnos y de tiempo.
+**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija. Desde F10.1, el modelo consulta **git** (estado, diff, log) y tú confirmas sus cambios con `/commit`, en una rama por tarea si quieres, o de forma automática con `/git auto on`. Desde F11, el **modo plan** investiga sin tocar nada y te propone un plan que apruebas, y el **modo autónomo** encadena turnos hacia un objetivo con límites de turnos y de tiempo. Desde F12, las **skills** le dan instrucciones para tipos de tarea concretos sin gastar tokens hasta que las necesita.
 
 | Fase | Contenido |
 |---|---|
@@ -30,6 +30,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F10.1 | Integración con git: herramientas de lectura, `/commit`, auto-commit y `/rama` |
 | F11.0 | Bus de eventos y registro de comandos (interno) |
 | F11 | Modo plan (`/plan`, `-p --plan`) y modo autónomo (`/auto`) |
+| F12 | Skills: catálogo en el prompt y herramienta `skill` (`/skills`) |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -202,6 +203,31 @@ Para trabajar con código o datos de clientes sin que salgan hacia una API en la
   - **Nunca eleva permisos:** con `preguntar`, cada escritura o comando te sigue preguntando (te avisa al empezar). Para que avance solo, usa `/permisos automatico` o reglas `permitir`. No funciona en `solo_lectura` ni dentro del modo plan.
   - **Límites conocidos:** «sin avances» solo ve los cambios de `editar` y `escribir_archivo`, así que un turno que solo cambia archivos con comandos o herramientas MCP cuenta como sin avances. Si las pruebas quedaron fallando y los turnos siguientes no cambian archivos, las pruebas no se repiten y el bucle acaba por «sin avances». El resumen final dice «al menos N archivos» porque el registro de cambios descarta los turnos más antiguos en sesiones largas.
 - En `-p`, agotar `--timeout` cuenta como fallo del turno, no como cancelación.
+
+### Skills (F12)
+- **Qué son:** carpetas con instrucciones para un tipo de tarea, por ejemplo «auditoría de cabeceras HTTP» o «informe para el cliente». Cada una tiene un `SKILL.md`:
+
+  ```text
+  ---
+  name: auditoria-cabeceras
+  description: Revisa cabeceras de seguridad HTTP de un objetivo del alcance y redacta hallazgos.
+  ---
+  Instrucciones en Markdown…
+  ```
+  - `name` usa minúsculas, cifras y `-`, y debe coincidir con el nombre de la carpeta. `description` va en una línea, de 1 a 300 caracteres.
+  - Junto a `SKILL.md` puedes dejar archivos de apoyo de texto (plantillas, listas de comprobación).
+- **Dónde:**
+  - **tuyas:** `<carpeta de config.toml>/skills/<nombre>/`;
+  - **del proyecto:** `.panzuda/skills/<nombre>/`.
+  - Si las dos se llaman igual, gana la tuya.
+- **Cómo las usa el modelo:** ve un catálogo con el nombre y la descripción de cada skill y carga el contenido con la herramienta `skill` solo cuando la tarea encaja. Así el cuerpo no gasta tokens en cada petición.
+- **`/skills`** las lista; **`/skills recargar`** las vuelve a leer tras crear o cambiar una.
+- **Seguridad:**
+  - una skill no ejecuta nada: si pide un comando, pasa por tus permisos de siempre;
+  - `skill` solo lee archivos de texto de la carpeta de la skill, nunca ocultos ni secretos (`.env`, claves). Una carpeta o un `SKILL.md` que sea un enlace se ignora;
+  - las skills de un repositorio son texto del repositorio, como su `AGENTS.md`: revisa las de un repositorio ajeno con `/skills` antes de trabajar;
+  - para desactivarlas: `denegar = ["skill(*)"]`, o por nombre (`skill(audit*)`). El catálogo las sigue anunciando, pero la herramienta las deniega; para que no aparezcan, borra o mueve su carpeta.
+- **Límites:** 50 skills, cuerpos de hasta 20 000 caracteres y catálogo de hasta 6000. Los sub-agentes no reciben `skill`.
 
 ### Alcance, evidencias y hallazgos (F8 y F8.1)
 - **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.

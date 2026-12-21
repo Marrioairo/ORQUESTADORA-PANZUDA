@@ -116,8 +116,8 @@ def sujetos_validos(extra: frozenset[str] = frozenset()) -> frozenset[str]:
 
     # delegar no está en registro_completo (los sub-agentes no la reciben), pero admite reglas (F5 §2.2).
     integradas = {h.nombre for h in registro_completo().todas()}
-    # registrar_hallazgo (F8.1 §2.3) se construye en el Estado, como delegar.
-    return frozenset(CATEGORIAS) | integradas | {"delegar", "agente_externo", "registrar_hallazgo"} | extra
+    # registrar_hallazgo (F8.1 §2.3) y skill (F12 §7 M2) se construyen en el Estado, como delegar.
+    return frozenset(CATEGORIAS) | integradas | {"delegar", "agente_externo", "registrar_hallazgo", "skill"} | extra
 
 
 def parsear_regla(texto: str, extra: frozenset[str] = frozenset()) -> Regla:

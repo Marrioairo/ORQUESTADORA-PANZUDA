@@ -35,7 +35,7 @@ def _resto(linea: str, partes: int) -> list[str]:
 
 def _comandos() -> list[Comando]:
     from panzuda import autonomo, comandos_git
-    from panzuda.comandos import cambios, inspeccion, modelo, plan, seguridad, sesion
+    from panzuda.comandos import cambios, inspeccion, modelo, plan, seguridad, sesion, skills
 
     return [
         Comando(("/model",), lambda e, ln: modelo.cmd_model(e, _palabras(ln))),
@@ -45,6 +45,7 @@ def _comandos() -> list[Comando]:
         Comando(("/sesion",), lambda e, ln: sesion.cmd_sesion(e, _palabras(ln))),
         Comando(("/privacidad",), lambda e, ln: seguridad.cmd_privacidad(e, _palabras(ln))),
         Comando(("/contexto",), lambda e, ln: sesion.cmd_contexto(e, _palabras(ln))),
+        Comando(("/skills",), lambda e, ln: skills.cmd_skills(e, _palabras(ln))),
         Comando(("/compactar",), lambda e, ln: sesion.cmd_compactar(e, _palabras(ln))),
         Comando(("/agentes",), lambda e, _l: inspeccion.cmd_agentes(e)),
         Comando(("/mcp",), lambda e, ln: inspeccion.cmd_mcp(e, _palabras(ln))),
