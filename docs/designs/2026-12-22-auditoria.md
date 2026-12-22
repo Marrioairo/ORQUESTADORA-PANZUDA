@@ -21,7 +21,7 @@ Auditoría completa de `src/panzuda`: lectura del código, herramientas automát
 | A7 | Major | Sin `rg` (Windows recién instalado), una regex del modelo como `(a+)+$` congela el proceso entero y Ctrl+C no responde. | `lectura.py:_buscar_python` |
 | A8 | Major | Si `panzuda` arranca en una carpeta que contiene su configuración o sus datos (p. ej. `HOME`), el modelo puede escribir en `config.toml` y declarar programas para la próxima sesión. En `automatico`, sin preguntar. | `permisos.py:34` |
 | A9 | Minor | `coincide_ruta` es exponencial con varios `**`: un `.panzuda/permisos.toml` hostil cuelga la política. | `rutas.py:37-46` |
-| A10 | Minor | En Python 3.11, un bucle de enlaces simbólicos lanza `RuntimeError` en la política y termina el turno. Un sustituto en la ruta, igual en todas las versiones. | `rutas.py:resolver` |
+| A10 | Minor | En Python 3.11, un bucle de enlaces simbólicos lanza `RuntimeError` en la política y termina el turno. Un sustituto en la ruta, igual en Linux con todas las versiones (en Windows es un nombre válido). | `rutas.py:resolver` |
 | A11 | Minor | `SENSIBLES` no incluye `id_ecdsa`, `id_dsa`, `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.htpasswd`, `*.p12`, `*.pfx`, `*.ppk`, `*.kdbx`, `*.jks`, `*.keystore`, `*.tfstate` ni `.git/config`: se leen y se envían sin preguntar. | `rutas.py:11` |
 | A12 | Minor | `git_estado`, `git_diff` y `git_log` no están en `RESERVADOS`: declarar una CLI con ese nombre rompe el arranque con un traceback. | `cli.py:39` |
 | A13 | Minor | `test_git_log_n_y_limites` falla al azar: busca `c0` en una salida que lleva hashes (`ac0e8a6`). Es la prueba que falló en la CI de los PR #16 y #17. | `test_f101_git.py:572` |
