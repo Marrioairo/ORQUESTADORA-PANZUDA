@@ -110,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             error.print(f"[bold red]--resume:[/] {escape(str(e))}", highlight=False)
             return EXIT_CONFIG
         config.avisos.extend(avisos)
+    estado.avisar_hooks()  # --privacidad o --resume pueden haber subido el nivel (F12.1 §2.1)
     inicial = args.model or (None if args.resume is not None and estado.perfil else config.modelo_por_defecto)
     if inicial:
         try:

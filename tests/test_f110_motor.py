@@ -339,6 +339,7 @@ COMANDOS = [
     "/git", "/rama", "/diff", "/pruebas",
     "/plan", "/auto",  # F11 §7.4: inventario ampliado, la comparación sigue siendo exacta
     "/skills",  # F12 §2.5: excepción a QA-02 anunciada en la spec; la comparación sigue siendo exacta
+    "/hooks",  # F12.1 §2.8: excepción a QA-02 anunciada en la spec; la comparación sigue siendo exacta
 ]  # fmt: skip
 
 

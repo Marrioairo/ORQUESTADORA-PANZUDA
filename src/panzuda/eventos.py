@@ -92,6 +92,18 @@ class CommitHecho:
     automatico: bool
 
 
+@dataclass(frozen=True)
+class HookEjecutado:
+    """Un hook de F12.1, también si no se llegó a lanzar (``codigo=None``). ``aviso``: lo que se enseña al usuario."""
+
+    nombre: str
+    evento: str
+    herramienta: str | None
+    codigo: int | None
+    bloqueo: bool
+    aviso: str
+
+
 # --- F11: cancelación, modo plan y modo autónomo ------------------------------------------------------------
 
 

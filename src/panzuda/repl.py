@@ -48,7 +48,7 @@ from panzuda.conversacion import (
     sistema,
     truncar_extremos,
 )
-from panzuda.eventos import Bus, PruebasTerminadas, TurnoCancelado, TurnoIniciado, TurnoTerminado
+from panzuda.eventos import Bus, HookEjecutado, PruebasTerminadas, TurnoCancelado, TurnoIniciado, TurnoTerminado
 from panzuda.evidencias import Evidencias
 from panzuda.git import EstadoGit
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
@@ -57,6 +57,7 @@ from panzuda.herramientas.ejecucion import TIMEOUT_DEFECTO
 from panzuda.herramientas.git import sin_git
 from panzuda.herramientas.hallazgos import registrar_hallazgo
 from panzuda.herramientas.rutas import Confinamiento
+from panzuda.hooks import Hooks
 from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp, mensaje_bloqueo_mcp
 from panzuda.mensajes import (
     CambioProveedor,
@@ -104,6 +105,7 @@ Comandos:
   /skills                    skills cargadas (usuario y proyecto); /skills recargar las vuelve a leer
   /compactar [N]             resume los turnos antiguos y conserva los últimos N (por defecto 2)
   /agentes                   roles de sub-agente para delegar: modelo, herramientas y pasos
+  /hooks                     hooks de config.toml: evento, herramientas, comando y problemas
   /mcp                       servidores MCP: estado, programa, herramientas y últimos errores
   /mcp conectar <servidor>   (re)conecta un servidor MCP y vuelve a leer sus herramientas
   /alcance                   alcance de las pruebas de seguridad: autorización, ventana y objetivos
@@ -244,6 +246,7 @@ class Estado:
             instrucciones=lambda: (self.instrucciones.nombre, self.instrucciones.texto) if self.instrucciones else None,
             registrar_uso=self._uso_subagente,
             etiqueta_activa=lambda: self.etiqueta,
+            hooks=lambda: self.hooks,
         )
         self.registro.agregar(self.delegador.herramienta())
         # F12: skills; la herramienta lee el diccionario vigente y solo se registra si hay alguna (§2.4, §7.1).
@@ -253,6 +256,51 @@ class Estado:
         # F5.6: servidores MCP conectados (o que fallaron), por nombre.
         self.servidores_mcp: dict[str, ServidorMcp] = {}
         self.avisos_mcp: list[str] = []  # los de la última conexión (se conservan si se cancela)
+        # F12.1: hooks del usuario; no cambian durante la sesión.
+        self.hooks: Hooks | None = None
+        self._avisos_hooks: list[str] = []
+        if config.hooks:
+            self.hooks = Hooks(
+                config.hooks,
+                self.confinamiento.raiz,
+                config.privacidad,
+                self.redactor,
+                self.delegador.sin_pregunta,
+            )
+            self.avisar_hooks()
+
+    def avisar_hooks(self) -> None:
+        """Pone en los avisos de arranque los problemas actuales de los hooks, en lugar de los anteriores."""
+        otros = [a for a in self.config.avisos if a not in self._avisos_hooks]
+        self._avisos_hooks = self.problemas_hooks()
+        self.config.avisos[:] = otros + [a for a in self._avisos_hooks if a not in otros]
+
+    def problemas_hooks(self, *, con_mcp: bool = False) -> list[str]:
+        """Hooks que no van a funcionar como se espera (F12.1 §2.1)."""
+        if self.hooks is None:
+            return []
+        conocidas = {h.nombre for h in self.registro.todas()} | {NOMBRE_SKILL}
+        problemas = self.hooks.problemas(conocidas, con_mcp=con_mcp)
+        try:
+            dentro = self.confinamiento.contiene(Path(self.config.ruta).resolve())
+        except (OSError, RuntimeError):
+            dentro = True
+        if dentro:
+            problemas.append(
+                "config.toml, donde se declaran los hooks, está dentro del directorio de trabajo: un comando "
+                "autorizado podría cambiarlos para la próxima sesión."
+            )
+        return problemas
+
+    async def hooks_turno(self, ok: bool, desde: int) -> None:
+        """Hooks turno_terminado. ``desde``: primer turno del registro de cambios que abrió este turno."""
+        if self.hooks is None or not self.hooks.hay("turno_terminado"):
+            return
+        pintor = Pintor(self.consola, self.redactor, mostrar_texto=False)  # el del turno ya está cerrado
+        try:
+            await self.hooks.fin_turno(ok, desde, self.contexto(), al_evento(self, pintor))
+        finally:
+            pintor.cerrar()
 
     def _registro_base(self) -> Registro:
         """Integradas y herramientas CLI declaradas (F5.5 §2.4); sin delegar."""
@@ -722,6 +770,7 @@ class Estado:
             instrucciones=(self.instrucciones.nombre, self.instrucciones.texto) if self.instrucciones else None,
             pruebas=self.redactor(activo[0]) if (activo := self.comando_pruebas()) else None,
             skills=catalogo_skills(self.skills) if registro.obtener(NOMBRE_SKILL) else None,
+            hooks=self.hooks,
         )
 
     def elegir_modelo(self, texto: str, registrar: bool = True) -> None:
@@ -777,6 +826,10 @@ class Pintor:
         elif isinstance(evento, AvisoEvidencia):
             self._cambiar(None)
             self._c.print(f"[yellow]Aviso: {_seguro(self._r, evento.texto)}[/]", emoji=False)
+        elif isinstance(evento, HookEjecutado):
+            if evento.aviso:
+                self._cambiar(None)
+                self._c.print(f"[yellow]Aviso:[/] {_seguro(self._r, evento.aviso)}", emoji=False, highlight=False)
         elif isinstance(evento, EsperaProveedor):
             self._cambiar(None)
             e = evento.error
@@ -823,6 +876,8 @@ class Pintor:
                 linea = f"{prefijo} aviso: {interno.desde} falló ({e.tipo}: {e.mensaje}); sigo con {interno.hacia}."
             elif isinstance(interno, EsperaProveedor):
                 linea = f"{prefijo} aviso: fallaron todos; reintento {interno.intento} en {interno.segundos:g} s."
+            elif isinstance(interno, HookEjecutado) and interno.aviso:
+                linea = f"{prefijo} aviso: {interno.aviso}"
             else:
                 return
         self._cambiar(None)
@@ -1094,6 +1149,12 @@ async def turno(estado: Estado, entrada: str, *, titulo: str | None = None) -> R
         if en_plan and resultado is not None and resultado.ok:
             plan.proponer(estado, id_, resultado.texto)
             estado.consola.print(f"[cyan]{plan.AVISO_PLAN}[/]")
+        if estado.hooks is not None and estado.hooks.hay("turno_terminado") and not estado.cancelado_en_turno:
+            # Fuera de _turno, el REPL ignora Ctrl+C: hay que volver a atenderlo (F12.1 §2.6).
+            _, cancelado = await ejecutar_cancelable(estado.hooks_turno(ok, numero))
+            if cancelado:
+                estado.cancelado_en_turno = True
+                estado.consola.print("[yellow]Hook de fin de turno cancelado.[/]")
         return resultado
     except asyncio.CancelledError:
         estado.cancelado_en_turno = True
@@ -1101,7 +1162,7 @@ async def turno(estado: Estado, entrada: str, *, titulo: str | None = None) -> R
     finally:
         if estado.cancelado_en_turno:
             estado.eventos.emitir(TurnoCancelado(id_))
-        estado.eventos.emitir(TurnoTerminado(id_, ok))
+        estado.eventos.emitir(TurnoTerminado(id_, ok and not estado.cancelado_en_turno))
 
 
 def al_evento(estado: Estado, pintor: Callable[[object], None]) -> Callable[[object], None]:

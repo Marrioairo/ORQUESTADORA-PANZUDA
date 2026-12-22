@@ -160,3 +160,14 @@ defecto = 100
 # directorio = "C:/Burp"       # cwd del servidor (absoluto, fuera del proyecto); por defecto, el del programa
 # lectura = []                 # ¡CUIDADO! lo que pongas aquí no pregunta nunca: el historial del proxy
 #                              # tiene cookies y tokens del objetivo y se enviaría al proveedor sin preguntar.
+
+# Hooks (F12.1): programas tuyos en momentos fijos; corren SIN preguntar. Reciben un JSON por stdin. Salida: 0 = bien;
+# 2 = bloquea (antes_herramienta) o añade su stderr al resultado (despues_herramienta); otro código = fallo, que en
+# antes_herramienta también bloquea. No sustituyen a denegar. Se listan con /hooks.
+# [[hooks]]
+# evento = "despues_herramienta"                # antes_herramienta | despues_herramienta | turno_terminado
+# herramientas = ["editar", "escribir_archivo"] # patrones; por defecto, todas
+# comando = ["ruff", "format", "--quiet", "."]  # sin shell; ni el programa ni una ruta absoluta dentro del proyecto
+# timeout_s = 30                                # 1-600
+# nombre = "formatear"
+# ubicacion = "local"                           # F9: por defecto "nube"; en modo privado, lo no permitido no corre

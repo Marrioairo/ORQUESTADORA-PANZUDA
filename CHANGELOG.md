@@ -2,6 +2,17 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.18.0] - 2026-12-22 · F12.1: hooks
+Spec: `docs/designs/2026-12-22-f121-hooks.md`.
+
+### Añadido
+- `[[hooks]]` en `config.toml`: programas tuyos que se ejecutan antes de una herramienta (y pueden bloquearla), después (y pueden añadir texto al resultado) y al terminar un turno. Valen también para los sub-agentes, `/auto`, `-p` y `/pruebas correr`.
+- `/hooks` los lista y avisa de los que no van a funcionar. `/privacidad` los incluye.
+- `/deshacer` sigue funcionando si un hook formatea lo que escribió panzuda.
+
+### Cambiado
+- git se ejecuta también sin `BASH_ENV`, `ENV`, `NODE_OPTIONS`, `PERL5OPT` ni `RUBYOPT`, y sin `PYTHONPATH` y similares si apuntan al proyecto.
+
 ## [0.17.1] - 2026-12-22 · Auditoría del repositorio
 Spec: `docs/designs/2026-12-22-auditoria.md`.
 

@@ -8,10 +8,11 @@ import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from panzuda import protocolo_json
 from panzuda.contexto import bloque_resumen
+from panzuda.eventos import HookEjecutado
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro
 from panzuda.herramientas.esquema import validar
 from panzuda.mensajes import (
@@ -31,6 +32,9 @@ from panzuda.mensajes import (
 )
 from panzuda.permisos import Decision, Politica
 from panzuda.proveedores import Provider
+
+if TYPE_CHECKING:
+    from panzuda.hooks import Hooks
 
 MAX_PASOS = 25
 MAX_RESULTADO = 20_000
@@ -64,7 +68,7 @@ class AvisoEvidencia:
     texto: str
 
 
-EventoTurno = Evento | EjecucionHerramienta | ResultadoHerramienta | AvisoEvidencia
+EventoTurno = Evento | EjecucionHerramienta | ResultadoHerramienta | AvisoEvidencia | HookEjecutado
 
 
 @dataclass
@@ -84,6 +88,8 @@ class OpcionesAgente:
     pruebas: str | None = None
     # Catálogo de skills (F12 §2.3), ya formado; None si no hay skills o la herramienta no se ofrece.
     skills: str | None = None
+    # Hooks del usuario (F12.1); None si no hay.
+    hooks: Hooks | None = None
 
 
 @dataclass
@@ -226,6 +232,9 @@ class Conversacion:
         self.motivo_cancelacion: str | None = None
         # Contador de llamadas ejecutadas fuera del bucle (ejecutar_herramienta, F10 §2.6).
         self._llamadas_externas = 0
+        # Resultado de llamadas terminadas cuyo hook posterior se canceló (F12.1 §2.6). Se busca por identidad:
+        # los id se repiten entre pasos (j1, llamada_0).
+        self._terminadas: list[tuple[LlamadaHerramienta, str]] = []
 
     async def turno(
         self,
@@ -247,6 +256,7 @@ class Conversacion:
         previo = len(self.historial)
         self.historial.append(Mensaje("user", texto_valido(entrada)))
         self._pendientes = []
+        self._terminadas = []
         self.uso_turno = None
         try:
             resultado = await self._bucle(proveedor, modelo, al_evento, opciones)
@@ -274,13 +284,17 @@ class Conversacion:
             return
         if not self._pendientes:
             return
+
+        def contenido(llamada: LlamadaHerramienta) -> str:
+            return next((c for ll, c in self._terminadas if ll is llamada), motivo)
+
         if self._modo_pendientes == "json":
-            resultados = self._resultados_json + [(ll.id, ll.nombre, motivo) for ll in self._pendientes]
+            resultados = self._resultados_json + [(ll.id, ll.nombre, contenido(ll)) for ll in self._pendientes]
             texto = protocolo_json.formatear_resultados(resultados, self._errores_json)
             self.historial.append(Mensaje("user", texto, es_resultado=True))
         else:
             for ll in self._pendientes:
-                self.historial.append(Mensaje("tool", motivo, id_llamada=ll.id, nombre_herramienta=ll.nombre))
+                self.historial.append(Mensaje("tool", contenido(ll), id_llamada=ll.id, nombre_herramienta=ll.nombre))
         self._pendientes = []
 
     # -- bucle ---------------------------------------------------------------------------
@@ -573,6 +587,19 @@ class Conversacion:
                 registrar("denegada_politica", motivo)
             return _Ejecutada(self._fallo(llamada, f"Denegado: {motivo}.", avisar), False, False, "")
 
+        if opciones.hooks is not None:
+            # Antes del bloque de red: entre la segunda revisión y la línea autorizada no puede haber await.
+            try:
+                denegado = await opciones.hooks.antes(herramienta, args, politica, opciones.contexto, avisar)
+            except asyncio.CancelledError:
+                if es_red:
+                    registrar("denegada_hook", "cancelada")
+                raise
+            if denegado:
+                if es_red:
+                    registrar("denegada_hook", denegado)
+                return _Ejecutada(self._fallo(llamada, denegado, avisar), False, False, "")
+
         evidencias, n_autorizada, con_resultado = None, 0, False
         if es_red:
             # Sin await entre la segunda revisión y la línea autorizada (F8 §2.6, paso 3).
@@ -636,6 +663,19 @@ class Conversacion:
                 else (f"[evidencia {n_autorizada} sin resultado registrado: no se puede citar]")
             )
             contenido = f"{marca}\n{contenido}"
+        if opciones.hooks is not None:
+            anadidos: list[str] = []
+            try:
+                await opciones.hooks.despues(
+                    herramienta, args, politica, ok, contenido, opciones.contexto, avisar, anadidos
+                )
+            except asyncio.CancelledError:
+                # La herramienta terminó: el modelo debe saberlo, o podría repetirla (F12.1 §2.6).
+                contenido = "\n".join([contenido, *anadidos])
+                self._terminadas.append((llamada, contenido))
+                avisar(ResultadoHerramienta(herramienta.nombre, ok, _resumen(contenido)))
+                raise
+            contenido = "\n".join([contenido, *anadidos])
         avisar(ResultadoHerramienta(herramienta.nombre, ok, _resumen(contenido)))
         return _Ejecutada(contenido, False, True, salida)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from panzuda.herramientas.rutas import Confinamiento, FueraDelDirectorio
 
 MAX_TURNOS = 50
 MAX_BYTES = 100 * 1024 * 1024
+MAX_REFIJAR = 20 * 1024 * 1024  # archivo más grande que se relee tras un hook
 
 
 def huella(datos: bytes) -> str:
@@ -25,6 +27,7 @@ class CambioArchivo:
     original: bytes | None  # bytes antes del primer cambio del turno; None = no existía
     final: str | None = None  # sha256 de lo escrito en el último confirmar; None = aún ninguno
     en_curso: int = 0  # marcas vivas
+    escrituras: int = field(default=0, compare=False)  # veces confirmada; la usa refijar (F12.1 §2.5)
 
 
 @dataclass
@@ -47,6 +50,15 @@ class Marca:
     turno: _Turno
     clave: str
     creada: bool
+
+
+@dataclass(frozen=True)
+class Anotado:
+    """Entrada cuyo archivo era el de panzuda justo antes de un hook (F12.1 §2.5)."""
+
+    entrada: CambioArchivo
+    escrituras: int
+    final: str
 
 
 @dataclass
@@ -114,6 +126,7 @@ class RegistroCambios:
         with self._lock:
             entrada = marca.turno.entradas[marca.clave]
             entrada.final = huella(escritos)
+            entrada.escrituras += 1
             entrada.en_curso -= 1
             self._tocadas.setdefault(marca.turno.numero, {}).setdefault(marca.clave, entrada.rel)
             self._recortar()
@@ -186,6 +199,51 @@ class RegistroCambios:
                     else:
                         union[c.clave] = _copia(c)
             return list(union.values())
+
+    # --- hooks que cambian archivos (F12.1 §2.5) -----------------------------------------------
+
+    def intactos(self, confinamiento: Confinamiento, desde: int | None = None) -> list[Anotado]:
+        """Entradas del turno actual, o de los de número ≥ ``desde``, cuyo archivo sigue como lo dejó panzuda."""
+        with self._lock:
+            turnos = [self._actual] if desde is None else [t for t in self._pila if t.numero >= desde]
+            # Si varios turnos tocaron un archivo, solo cuenta el último: es el que /deshacer revierte primero.
+            ultimas = {clave: c for t in turnos for clave, c in t.entradas.items() if c.final is not None or c.en_curso}
+            candidatos = [
+                Anotado(c, c.escrituras, c.final) for c in ultimas.values() if c.final is not None and c.en_curso == 0
+            ]
+        return [a for a in candidatos if self._huella_actual(a.entrada, confinamiento) == a.final]
+
+    def refijar(self, anotados: list[Anotado], confinamiento: Confinamiento) -> list[str]:
+        """Da por buenos los cambios de un hook, para que /deshacer siga valiendo. Devuelve las rutas cambiadas."""
+        cambiadas: dict[str, None] = {}
+        for a in anotados:
+            actual = self._huella_actual(a.entrada, confinamiento)
+            if actual is None or actual == a.final:
+                continue
+            with self._lock:
+                if a.entrada.en_curso == 0 and a.entrada.escrituras == a.escrituras:
+                    a.entrada.final = actual
+                    cambiadas[a.entrada.rel] = None
+        return list(cambiadas)
+
+    def _huella_actual(self, c: CambioArchivo, confinamiento: Confinamiento) -> str | None:
+        """Huella del archivo, o None si no es uno regular, no se puede leer o es demasiado grande."""
+        try:
+            real = confinamiento.resolver(c.rel)
+            if self._normcase(confinamiento.relativa(real)) != c.clave:
+                return None
+            # O_NONBLOCK: abrir un FIFO no se queda esperando.
+            fd = os.open(real, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REFIJAR:
+                    return None
+                with open(fd, "rb", closefd=False) as f:
+                    return huella(f.read(MAX_REFIJAR + 1))
+            finally:
+                os.close(fd)
+        except (OSError, FueraDelDirectorio):
+            return None
 
     # --- /deshacer -------------------------------------------------------------------------
 

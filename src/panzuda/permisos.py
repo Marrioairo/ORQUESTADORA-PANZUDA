@@ -419,6 +419,10 @@ class Politica:
         baja = ruta.casefold()
         return any(baja == p or baja.startswith(p + "/") for p in self._protegidas)
 
+    def rutas_de(self, herramienta: Herramienta, args: dict[str, Any]) -> tuple[list[str], str]:
+        """Rutas declaradas por la llamada, resueltas, y el motivo si alguna sale de la raíz (F12.1 §2.3)."""
+        return self._rutas(herramienta, args)
+
     def _rutas(self, herramienta: Herramienta, args: dict[str, Any]) -> tuple[list[str], str]:
         rutas: list[str] = []
         for ruta in herramienta.rutas_objetivo(args):

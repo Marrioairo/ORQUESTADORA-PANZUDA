@@ -21,7 +21,9 @@ from panzuda.alcance import Alcance
 
 CEROS = "0" * 64
 MAX_ARGUMENTOS = 16 * 1024
-TIPOS_DENEGADA = frozenset({"denegada_alcance", "denegada_programa_red", "denegada_politica", "denegada_confirmacion"})
+TIPOS_DENEGADA = frozenset(
+    {"denegada_alcance", "denegada_programa_red", "denegada_politica", "denegada_confirmacion", "denegada_hook"}
+)
 SEVERIDADES = ("critica", "alta", "media", "baja", "informativa")
 _ANADIR = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
 _FLAGS = os.O_CREAT | os.O_EXCL | _ANADIR

@@ -23,8 +23,10 @@ from panzuda.alcance import NoReconocible, extraer_libre
 from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
 from panzuda.herramientas.cli import (
     RESERVADOS,
+    VARIABLES_DE_CARGA,
     ErrorPlantilla,
     _es_absoluta,
+    argumento_en_raiz,
     entorno_pasado,
     leer_entorno_pasar,
     resolver_programa,
@@ -68,8 +70,6 @@ NOMBRE_REMOTO = re.compile(r"[A-Za-z0-9_-]{1,64}")
 MAX_NOMBRE = 64
 # Controles (salvo \n) e invisibles: bidi y anchura cero, que pueden esconder texto al usuario.
 _CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
-# Variables que hacen que un intérprete cargue código de un directorio (F5.6 §3, Goldfish de la diff M2).
-_VARIABLES_DE_CARGA = ("VIRTUAL_ENV", "PYTHONPATH", "NODE_PATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE")
 _CLAVES = {
     "comando",
     "timeout_s",
@@ -293,14 +293,11 @@ def _directorio_y_argv(decl: DeclaracionMcp, raiz: Path) -> tuple[list[str], str
     confinamiento = Confinamiento(raiz)
     argv = list(decl.comando)
     argv[0] = resolver_programa(argv[0], path=ruta_path(), raiz=raiz)
-    for arg in argv[1:]:
-        # Exista o no, y también como valor de una opción --x=<ruta> (n-2).
-        valor = arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
-        if _es_absoluta(valor, ES_WINDOWS) and confinamiento.contiene(Path(valor).resolve()):
-            raise ErrorHerramienta(
-                f"el argumento '{arg}' apunta dentro del proyecto, donde el modelo puede escribir; "
-                "instala el servidor fuera del proyecto."
-            )
+    if (arg := argumento_en_raiz(argv[1:], raiz)) is not None:
+        raise ErrorHerramienta(
+            f"el argumento '{arg}' apunta dentro del proyecto, donde el modelo puede escribir; "
+            "instala el servidor fuera del proyecto."
+        )
     if decl.directorio is not None:
         if ES_WINDOWS and decl.directorio.startswith(("\\\\", "//")):
             raise ErrorHerramienta("'directorio' no puede ser una ruta UNC.")
@@ -339,7 +336,7 @@ def entorno_servidor(ctx: Contexto, decl: DeclaracionMcp) -> dict[str, str]:
         mayus = clave.upper()
         if mayus == "PATH":
             entorno[clave] = os.pathsep.join(e for e in entorno[clave].split(os.pathsep) if not en_proyecto(e))
-        elif mayus in _VARIABLES_DE_CARGA and any(en_proyecto(e) for e in entorno[clave].split(os.pathsep)):
+        elif mayus in VARIABLES_DE_CARGA and any(en_proyecto(e) for e in entorno[clave].split(os.pathsep)):
             del entorno[clave]
     return entorno
 
