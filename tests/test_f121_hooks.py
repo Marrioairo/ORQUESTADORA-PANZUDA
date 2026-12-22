@@ -412,17 +412,29 @@ async def test_12_bloquea_sin_lanzar(tmp_path: Path, caso: str) -> None:
         "ruta": {},
         "tamano": {"a": "x" * (MAX_ENTRADA + 1)},
     }[caso]
-    rutas = [f"{SECRETO}/x"] if caso == "ruta" else []
+    # Sin "\\": en Windows es un separador, y la ruta normalizada ya no contiene ese texto.
+    en_ruta = "clave-de-ruta-117"
+    rutas = [f"{en_ruta}/x"] if caso == "ruta" else []
     guion = [[LlamadaHerramienta("m", "prueba", json.dumps(args)), Fin("tool_calls")], texto("x")]
     estado, prov, _s = estado_h(tmp_path, guion, [gancho(tmp_path, "antes_herramienta")])
     estado.registro.agregar(Herramienta("prueba", "d", esquema, "lectura", nada, rutas_objetivo=lambda _a: rutas))
     estado.redactor.registrar(SECRETO)
     estado.redactor.registrar("987654321")
+    estado.redactor.registrar(en_ruta)
     await turno(estado, "haz")
     (contenido,) = resultados_tool(prov)
     assert datos(tmp_path) == [] and contenido.startswith("Denegado: el hook «g» falló (")
     assert ("demasiado grandes" if caso == "tamano" else "valor de una clave") in contenido
-    assert SECRETO not in contenido
+    assert SECRETO not in contenido and en_ruta not in contenido
+
+
+async def test_12_clave_con_barra_invertida_en_la_ruta_de_una_herramienta_real(tmp_path: Path) -> None:
+    """En Windows la ruta normalizada la esconde, pero el argumento original también se comprueba."""
+    estado, prov, _s = estado_h(tmp_path, guion_escribe("cla\\ve-117.txt"), [gancho(tmp_path, "antes_herramienta")])
+    estado.redactor.registrar("cla\\ve-117")
+    await turno(estado, "haz")
+    assert datos(tmp_path) == [] and "valor de una clave" in resultados_tool(prov)[0]
+    assert list((tmp_path / "proy").iterdir()) == []
 
 
 async def test_12_ruta_que_sale_de_la_raiz_tras_confirmar_bloquea(tmp_path: Path) -> None:
