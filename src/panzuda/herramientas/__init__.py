@@ -76,6 +76,10 @@ class Registro:
             raise ValueError(f"herramienta duplicada: {h.nombre}")
         self._h[h.nombre] = h
 
+    def quitar(self, nombre: str) -> None:
+        """Quita una herramienta por nombre; sin ella no hace nada (F12 §7 Minor 6)."""
+        self._h.pop(nombre, None)
+
     def quitar_grupo(self, grupo: str) -> None:
         """Quita las herramientas de un servidor MCP (F5.6 §2.5)."""
         self._h = {n: h for n, h in self._h.items() if h.grupo != grupo}

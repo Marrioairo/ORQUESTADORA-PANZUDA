@@ -47,6 +47,7 @@ RESERVADOS = frozenset(
         "delegar",
         "agente_externo",
         "registrar_hallazgo",
+        "skill",  # F12 §7 M2
         "lectura",
         "escritura",
         "ejecucion",

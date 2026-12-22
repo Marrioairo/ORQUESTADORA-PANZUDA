@@ -2,6 +2,19 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.17.0] - 2026-12-21 · F12: skills
+
+### Añadido
+- **Skills:** carpetas con un `SKILL.md` (encabezado `name` y `description`) en `<carpeta de config.toml>/skills/` (usuario) o en `.panzuda/skills/` (proyecto). El modelo ve un catálogo corto en el prompt de sistema y carga el contenido, o un archivo de apoyo, con la nueva herramienta de lectura `skill` solo cuando lo necesita.
+- **`/skills`** lista las skills cargadas; **`/skills recargar`** (y `/contexto recargar`) las vuelve a leer.
+- Reglas por nombre: `denegar = ["skill(audit*)"]` o `["skill(*)"]`. En las skills de proyecto se aplican además las reglas de ruta (`lectura(.panzuda/**)`).
+- Evento `SkillCargada`.
+
+### Seguridad
+- `skill` lee solo archivos regulares, de texto, no ocultos y no sensibles dentro de la carpeta real de la skill. Una carpeta o un `SKILL.md` que sea un enlace se ignora, y la carpeta se vuelve a comprobar en cada llamada.
+- Una skill de usuario gana a una de proyecto con el mismo nombre. Si la carpeta de configuración está dentro del proyecto, sus skills cuentan como de proyecto.
+- `skill` pasa a ser un nombre reservado: ninguna herramienta CLI ni servidor MCP puede llamarse así.
+
 ## [0.16.0] - 2026-12-21 · F11: modo plan y modo autónomo
 
 ### Añadido

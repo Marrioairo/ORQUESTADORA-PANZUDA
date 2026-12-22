@@ -70,6 +70,10 @@ from panzuda.proveedores.respaldo import Eslabon, ProveedorConRespaldo
 from panzuda.pruebas_proyecto import Aceptaciones, ConfigPruebas, cargar_pruebas
 from panzuda.seguridad import Redactor
 from panzuda.sesiones import DatosSesion, ErrorSesion, Sesion
+from panzuda.skills import NOMBRE_HERRAMIENTA as NOMBRE_SKILL
+from panzuda.skills import Skill, cargar_skills
+from panzuda.skills import catalogo as catalogo_skills
+from panzuda.skills import herramienta as herramienta_skill
 from panzuda.subagentes import Delegador, EventoSubagente, FinSubagente, InicioSubagente
 
 T = TypeVar("T")
@@ -88,6 +92,7 @@ Comandos:
   /privacidad                modo privado: nivel, suelo y qué destinos se permiten
   /privacidad <nivel>        cambia a abierta, propia o local (nunca por debajo del suelo)
   /contexto                  tokens, instrucciones del proyecto y uso; /contexto recargar
+  /skills                    skills cargadas (usuario y proyecto); /skills recargar las vuelve a leer
   /compactar [N]             resume los turnos antiguos y conserva los últimos N (por defecto 2)
   /agentes                   roles de sub-agente para delegar: modelo, herramientas y pasos
   /mcp                       servidores MCP: estado, programa, herramientas y últimos errores
@@ -230,6 +235,10 @@ class Estado:
             etiqueta_activa=lambda: self.etiqueta,
         )
         self.registro.agregar(self.delegador.herramienta())
+        # F12: skills; la herramienta lee el diccionario vigente y solo se registra si hay alguna (§2.4, §7.1).
+        self.skills: dict[str, Skill] = {}
+        self._herramienta_skill = herramienta_skill(lambda: self.skills, self.eventos.emitir)
+        config.avisos.extend(a for a in self.recargar_skills() if a not in config.avisos)
         # F5.6: servidores MCP conectados (o que fallaron), por nombre.
         self.servidores_mcp: dict[str, ServidorMcp] = {}
         self.avisos_mcp: list[str] = []  # los de la última conexión (se conservan si se cancela)
@@ -344,6 +353,20 @@ class Estado:
     def recargar_instrucciones(self) -> None:
         self.instrucciones, avisos = cargar_instrucciones(self.confinamiento, self.config.instrucciones_proyecto)
         self.config.avisos.extend(a for a in avisos if a not in self.config.avisos)
+
+    def dir_skills_usuario(self) -> Path:
+        """Carpeta de skills de confianza: junto a config.toml (F12 §2.2, §7.1 Nits)."""
+        return Path(self.config.ruta).resolve().parent / "skills"
+
+    def recargar_skills(self) -> list[str]:
+        """Único camino de carga (F12 §7.1 Minor 4): sustituye el diccionario y registra o quita la herramienta."""
+        skills, avisos = cargar_skills(self.dir_skills_usuario(), self.confinamiento)
+        self.skills = skills
+        if skills and self.registro.obtener(NOMBRE_SKILL) is None:
+            self.registro.agregar(self._herramienta_skill)
+        elif not skills:
+            self.registro.quitar(NOMBRE_SKILL)
+        return avisos
 
     # --- Sesión (spec F4 §2) ---------------------------------------------------------
 
@@ -677,8 +700,9 @@ class Estado:
 
     def opciones(self) -> OpcionesAgente:
         modo = self.config.perfiles[self.perfil].herramientas if self.perfil else "nativo"
+        registro = self.registro_activo()
         return OpcionesAgente(
-            registro=self.registro_activo(),
+            registro=registro,
             politica=self.politica,
             contexto=self.contexto(),
             confirmar=self.confirmar,
@@ -686,6 +710,7 @@ class Estado:
             redactar=self.redactor,
             instrucciones=(self.instrucciones.nombre, self.instrucciones.texto) if self.instrucciones else None,
             pruebas=self.redactor(activo[0]) if (activo := self.comando_pruebas()) else None,
+            skills=catalogo_skills(self.skills) if registro.obtener(NOMBRE_SKILL) else None,
         )
 
     def elegir_modelo(self, texto: str, registrar: bool = True) -> None:

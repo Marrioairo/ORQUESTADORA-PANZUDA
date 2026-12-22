@@ -122,3 +122,12 @@ MotivoAuto = Literal["cumplido", "fallo", "sin_avances", "limite_turnos", "limit
 class AutoTerminado:
     motivo: MotivoAuto
     turnos: int
+
+
+@dataclass(frozen=True)
+class SkillCargada:
+    """La herramienta skill devolvió contenido (F12 §2.6). ``archivo``: None si fue el cuerpo."""
+
+    nombre: str
+    origen: str
+    archivo: str | None
