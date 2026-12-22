@@ -995,6 +995,11 @@ def test_a9_semantica_de_los_comodines(patron: str, ruta: str, casa: bool) -> No
 
 def test_a10_rutas_irresolubles_quedan_fuera(tmp_path: Path) -> None:
     conf = Confinamiento(tmp_path)
+    if ES_WINDOWS:
+        # NTFS admite un sustituto suelto en un nombre: se resuelve y sigue confinado. Desde el modelo no llega,
+        # porque protocolo_json.normalizar rechaza la llamada (test_a4_escribir_un_sustituto_se_rechaza).
+        assert conf.contiene(conf.resolver(f"a{SUELTO}"))
+        return
     with pytest.raises(FueraDelDirectorio):
         conf.resolver(f"a{SUELTO}")
     h = registro_completo().obtener("escribir_archivo")
