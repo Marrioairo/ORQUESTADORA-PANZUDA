@@ -24,6 +24,7 @@ La misión completa, con la ruta F0–F6, los requisitos y las decisiones abiert
 Si una tarea te lleva hacia cualquiera de esas cosas, para y pregunta al usuario.
 
 ## Protocolo obligatorio: Factoría Spec-First + Elephant-Goldfish (EGM)
+0. **Reglas aprendidas:** antes de escribir una spec, lee [`docs/reglas-aprendidas.md`](docs/reglas-aprendidas.md) y responde en la spec su lista de comprobación (§0). Si una revisión o la CI encuentra un error que una regla habría evitado, añade la regla en el mismo PR.
 1. **Spec antes de código**, en `docs/designs/<AAAA-MM-DD>-<tema>.md`. Debe cubrir alcance, diseño, pruebas y criterios de aceptación.
 2. **Revisión Goldfish:** un sub-agente sin contexto previo, con un brief autocontenido, revisa la spec y luego la diff. Clasifica cada hallazgo como Blocker, Major, Minor o Nit, con evidencia `archivo:línea`. No se avanza ni se hace commit con hallazgos Blocker o Major abiertos.
 3. **Lectura económica:**
