@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from rich.markup import escape
 
 from panzuda.conversacion import truncar_extremos
+from panzuda.eventos import CommitHecho
 from panzuda.git import ErrorGit, Repo, abrir_repo, validar_mensaje, validar_rama
 from panzuda.herramientas.rutas import es_sensible
 from panzuda.mensajes import ErrorProveedor, Fin, Mensaje, TextoDelta
@@ -110,7 +111,7 @@ async def _comprobar_commit(repo: Repo, pend: list[str]) -> None:
         )
 
 
-async def _confirmar(estado: Estado, repo: Repo, pend: list[str], mensaje: str) -> None:
+async def _confirmar(estado: Estado, repo: Repo, pend: list[str], mensaje: str, automatico: bool = False) -> None:
     """add + commit --only; un Ctrl+C no lo interrumpe a medias (§6 m6)."""
     from panzuda.repl import ejecutar_cancelable
 
@@ -120,6 +121,7 @@ async def _confirmar(estado: Estado, repo: Repo, pend: list[str], mensaje: str) 
         estado.consola.print("[yellow]El commit termina antes de cancelar.[/]")
     hash_ = await tarea
     rama = await repo.rama() or "HEAD separado"
+    estado.eventos.emitir(CommitHecho(hash_, rama, tuple(pend), automatico))  # F11.0 §7.1
     estado.consola.print(
         f"[green]Commit {escape(hash_)} en {_seguro(estado, rama)}:[/] "
         f"{_seguro(estado, mensaje)} ({len(pend)} archivos)"
@@ -283,7 +285,7 @@ async def _auto(estado: Estado, rutas: list[str], mensaje: str) -> None:
         if not pend:
             return
         await _comprobar_commit(repo, pend)
-        await _confirmar(estado, repo, pend, validar_mensaje(mensaje))
+        await _confirmar(estado, repo, pend, validar_mensaje(mensaje), automatico=True)
     except (ErrorGit, ValueError) as e:
         estado.git_auto = False
         _error(estado, f"auto-commit desactivado: {e}")
