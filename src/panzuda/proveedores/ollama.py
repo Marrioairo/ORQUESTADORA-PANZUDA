@@ -17,8 +17,9 @@ from panzuda.mensajes import (
     TextoDelta,
     Uso,
     fusionar_usuarios,
+    valor_valido,
 )
-from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, ProveedorHTTP, leer_limitado
+from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, ProveedorHTTP, leer_limitado, lineas
 from panzuda.proveedores.openai_compat import herramientas_a_openai
 
 
@@ -39,8 +40,8 @@ def mensajes_a_ollama(mensajes: list[Mensaje]) -> list[dict[str, Any]]:
 
 def _como_objeto(argumentos_json: str) -> Any:
     try:
-        return json.loads(argumentos_json or "{}")
-    except json.JSONDecodeError:
+        return valor_valido(json.loads(argumentos_json or "{}"))
+    except (ValueError, RecursionError):
         return {}
 
 
@@ -79,7 +80,7 @@ class ProveedorOllama(ProveedorHTTP):
                     texto = await leer_limitado(r)
                     yield self.error_de_estado(r.status_code, texto, modelo)
                     return
-                async for evento in _parsear_ndjson(r.aiter_lines()):
+                async for evento in _parsear_ndjson(lineas(r)):
                     yield evento
         except Exception as e:  # noqa: BLE001
             yield self.error_de_excepcion(e)

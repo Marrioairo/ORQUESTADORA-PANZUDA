@@ -569,7 +569,9 @@ async def test_git_log_n_y_limites(tmp_path: Path) -> None:
         g(raiz, "commit", "-q", "-m", f"c{i}")
     ctx = await preparado(raiz)
     salida = await GIT_LOG.ejecutar({"n": 2}, ctx)
-    assert "c2" in salida and "c1" in salida and "c0" not in salida and "Prueba" in salida
+    # Los asuntos, no subcadenas: un hash corto como ac0e8a6 contiene «c0» (auditoría A13).
+    lineas = salida.splitlines()
+    assert [ln.rsplit(": ", 1)[1] for ln in lineas] == ["c2", "c1"] and all("Prueba" in ln for ln in lineas)
     for n in (0, 51):
         with pytest.raises(ErrorHerramienta):
             await GIT_LOG.ejecutar({"n": n}, ctx)

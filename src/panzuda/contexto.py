@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from panzuda.herramientas.rutas import Confinamiento, FueraDelDirectorio
-from panzuda.mensajes import ErrorProveedor, Fin, Mensaje, TextoDelta, Uso
+from panzuda.mensajes import ErrorProveedor, Fin, Mensaje, TextoDelta, Uso, texto_valido
 from panzuda.proveedores import Provider
 
 INSTRUCCIONES_DEFECTO = ("AGENTS.md", "KRISHNA.md", "CLAUDE.md")
@@ -200,7 +200,7 @@ async def compactar(
             uso = evento
         elif isinstance(evento, Fin):
             break
-    resumen = "".join(texto).strip()
+    resumen = texto_valido("".join(texto)).strip()
     if not resumen:
         raise FalloCompactar(ErrorProveedor("respuesta_invalida", "el modelo devolvió un resumen vacío"))
     return Compactacion(list(recientes), resumen, tarea, len(antiguos), conservar, uso)

@@ -13,6 +13,7 @@ from rich.markup import escape
 from panzuda.conversacion import truncar_extremos
 from panzuda.eventos import CommitHecho
 from panzuda.git import ErrorGit, Repo, abrir_repo, validar_mensaje, validar_rama
+from panzuda.herramientas.git import GIT_DIFF
 from panzuda.herramientas.rutas import es_sensible
 from panzuda.mensajes import ErrorProveedor, Fin, Mensaje, TextoDelta
 
@@ -132,8 +133,13 @@ async def _confirmar(estado: Estado, repo: Repo, pend: list[str], mensaje: str, 
 
 
 async def _diff_para_modelo(estado: Estado, repo: Repo, pend: list[str], nuevos: set[str]) -> str:
-    seguidos = [p for p in pend if p not in nuevos][:MAX_ARCHIVOS_PROMPT]
-    partes = ["Archivos:\n" + "\n".join(f"- {p}" for p in pend)]
+    # Lo que el modelo no puede leer tampoco se le envía para que proponga el mensaje (auditoría A2).
+    visibles = [p for p in pend if not estado.politica.ruta_denegada(GIT_DIFF, [p])]
+    nuevos = nuevos & set(visibles)
+    seguidos = [p for p in visibles if p not in nuevos][:MAX_ARCHIVOS_PROMPT]
+    partes = ["Archivos:\n" + "\n".join(f"- {p}" for p in visibles)]
+    if len(visibles) < len(pend):
+        partes.append(f"Otros {len(pend) - len(visibles)} archivo(s) no se muestran por una regla denegar.")
     if seguidos:
         base = await repo.arbol_vacio() if await repo.sin_commits() else "HEAD"
         args = ["diff", base, "--no-renames", "--relative", "--ignore-submodules=all", "--no-ext-diff"]

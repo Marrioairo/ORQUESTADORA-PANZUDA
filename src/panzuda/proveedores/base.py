@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Protocol
 
 import httpx
 
 from panzuda.config import Config, ErrorClaveAusente, ErrorConfig, Perfil, comprobar_envio_clave
-from panzuda.mensajes import ErrorProveedor, Evento, Mensaje
+from panzuda.mensajes import ErrorProveedor, Evento, Mensaje, texto_valido
 from panzuda.privacidad import ErrorPrivacidad
 from panzuda.seguridad import Redactor
 
@@ -17,6 +18,7 @@ EsquemaHerramienta = dict[str, Any]  # {"nombre", "descripcion", "parametros": J
 
 _MAX_CUERPO_ERROR = 500
 MAX_LECTURA_ERROR = 64 * 1024
+_SALTO = re.compile(rb"[\r\n]")
 _FRASES_SALDO = ("credit balance is too low", "insufficient balance", "insufficient_quota")
 _FRASES_CUOTA = ("insufficient_quota", "exceeded your current quota", "billing", "credit balance")
 _FRASES_SIN_HERRAMIENTAS = (
@@ -37,6 +39,24 @@ async def leer_limitado(respuesta: httpx.Response, limite: int = MAX_LECTURA_ERR
         if len(trozos) >= limite:
             break
     return bytes(trozos[:limite]).decode("utf-8", errors="replace")
+
+
+async def lineas(respuesta: httpx.Response) -> AsyncIterator[str]:
+    """Líneas de un stream SSE o NDJSON, partidas solo por ``\\n`` y ``\\r`` (auditoría A3).
+
+    ``aiter_lines`` de httpx también parte por U+2028 o U+0085, que un modelo puede escribir sin escapar dentro de
+    una cadena JSON. El JSON siempre escapa los saltos de verdad.
+    """
+    partes: list[bytes] = []
+    async for trozo in respuesta.aiter_bytes():
+        *completas, resto = _SALTO.split(trozo)
+        for linea in completas:
+            partes.append(linea)
+            yield b"".join(partes).decode("utf-8", errors="replace")
+            partes = []
+        partes.append(resto)
+    if any(partes):
+        yield b"".join(partes).decode("utf-8", errors="replace")
 
 
 class Provider(Protocol):
@@ -120,14 +140,14 @@ class ProveedorHTTP:
                 f"No se pudo conectar con '{self.nombre}' ({type(e).__name__}). "
                 "¿Está encendido el servidor o el túnel? Si cambió la URL usa /proveedor url.",
             )
-        if isinstance(e, json.JSONDecodeError | ValueError | KeyError | TypeError | AttributeError):
+        if isinstance(e, ValueError | RecursionError | KeyError | TypeError | AttributeError):
             return ErrorProveedor("respuesta_invalida", f"'{self.nombre}' devolvió datos inválidos: {e}")
         if isinstance(e, httpx.HTTPError):
             return ErrorProveedor("sin_conexion", f"Error HTTP con '{self.nombre}': {type(e).__name__}.")
         raise e
 
     def error_de_estado(self, estado: int, cuerpo: str, modelo: str | None = None) -> ErrorProveedor:
-        detalle = self._redactor(_extraer_mensaje(cuerpo))[:_MAX_CUERPO_ERROR]
+        detalle = self._redactor(texto_valido(_extraer_mensaje(cuerpo)))[:_MAX_CUERPO_ERROR]
         if estado in (401, 403):
             return ErrorProveedor("autenticacion", f"'{self.nombre}' rechazó la clave ({estado}): {detalle}")
         if estado == 404:

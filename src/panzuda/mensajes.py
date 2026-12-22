@@ -5,8 +5,55 @@ Cada adaptador de proveedor traduce estos tipos al formato de su API.
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
+
+MAX_NIVELES = 100  # anidamiento máximo de los argumentos de una llamada (auditoría A5)
+_SUSTITUTO = re.compile("[\ud800-\udfff]")
+
+
+def texto_valido(texto: str) -> str:
+    """Texto que siempre se puede codificar en UTF-8 (auditoría A4).
+
+    Une los pares de sustitutos UTF-16 (un emoji partido entre dos deltas) y cambia los sueltos por U+FFFD. Un
+    sustituto suelto en el historial impediría guardar la sesión y enviar cualquier petición posterior.
+    """
+    if not _SUSTITUTO.search(texto):
+        return texto
+    return texto.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
+
+def tiene_sustitutos(texto: str) -> bool:
+    """Queda algún sustituto suelto tras unir los pares: ``texto_valido`` perdería información."""
+    if not _SUSTITUTO.search(texto):
+        return False
+    try:
+        texto.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
+def valor_valido(valor: Any, niveles: int = MAX_NIVELES) -> Any:
+    """``texto_valido`` en todos los textos de un valor JSON. Lanza ``RecursionError`` si anida demasiado.
+
+    Lanza ``ValueError`` con NaN o infinito: ``json.loads`` los acepta, pero httpx se niega a enviarlos.
+    El tope es fijo: los recorridos posteriores (redactar, validar, serializar) no dependen de la pila que quede.
+    """
+    if isinstance(valor, str):
+        return texto_valido(valor)
+    if isinstance(valor, dict | list) and niveles <= 0:
+        raise RecursionError
+    if isinstance(valor, float) and not math.isfinite(valor):
+        raise ValueError("número no finito")
+    if isinstance(valor, list):
+        return [valor_valido(v, niveles - 1) for v in valor]
+    if isinstance(valor, dict):
+        return {valor_valido(k, niveles - 1): valor_valido(v, niveles - 1) for k, v in valor.items()}
+    return valor
+
 
 Rol = Literal["system", "user", "assistant", "tool"]
 
@@ -16,6 +63,8 @@ class LlamadaHerramienta:
     id: str
     nombre: str
     argumentos_json: str
+    # Motivo por el que no se puede ejecutar; entonces argumentos_json ya es un objeto inocuo (auditoría A4, A5).
+    invalida: str | None = None
 
 
 @dataclass
