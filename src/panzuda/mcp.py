@@ -43,6 +43,7 @@ from panzuda.herramientas.ejecucion import (
     matar_arbol,
 )
 from panzuda.herramientas.rutas import Confinamiento
+from panzuda.mensajes import texto_valido
 from panzuda.privacidad import DESCRIPCION, Privacidad
 
 VERSION_CLIENTE = "2025-06-18"
@@ -698,7 +699,7 @@ def _limpiar(valor: Any, nivel: int = 0) -> Any:
     if nivel > MAX_PROFUNDIDAD:
         raise _Profundo
     if isinstance(valor, str):
-        return _CONTROL.sub("", valor)
+        return _CONTROL.sub("", texto_valido(valor))
     if isinstance(valor, list):
         return [_limpiar(v, nivel + 1) for v in valor]
     if isinstance(valor, dict):

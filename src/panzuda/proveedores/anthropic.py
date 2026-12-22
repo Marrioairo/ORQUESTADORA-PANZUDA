@@ -23,6 +23,7 @@ from panzuda.mensajes import (
     RazonamientoDelta,
     TextoDelta,
     Uso,
+    valor_valido,
 )
 from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, ProveedorHTTP
 
@@ -114,8 +115,8 @@ def _bloques_asistente(m: Mensaje) -> list[dict[str, Any]]:
 
 def _argumentos(ll: LlamadaHerramienta) -> dict[str, Any]:
     try:
-        valor = json.loads(ll.argumentos_json or "{}")
-    except (json.JSONDecodeError, ValueError):
+        valor = valor_valido(json.loads(ll.argumentos_json or "{}"))
+    except (ValueError, RecursionError):
         return {"argumentos_invalidos": ll.argumentos_json}
     return valor if isinstance(valor, dict) else {"argumentos_invalidos": ll.argumentos_json}
 

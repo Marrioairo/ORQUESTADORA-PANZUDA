@@ -33,7 +33,7 @@ async def _git_estado(_args: dict[str, Any], ctx: Contexto) -> str:
     repo = await abrir_repo(ctx)
     rama = await repo.rama()
     cabecera = f"Rama: {rama}" if rama else "Rama: HEAD separado"
-    entradas = await repo.estado()
+    entradas = [e for e in await repo.estado() if not ctx.oculta(e.ruta, *([e.origen] if e.origen else []))]
     if not entradas:
         return _con_nota(repo, f"{cabecera}\nSin cambios.")
     lineas = [f"{e.xy} {e.origen} -> {e.ruta}" if e.origen is not None else f"{e.xy} {e.ruta}" for e in entradas]
@@ -74,19 +74,23 @@ async def _git_diff(args: dict[str, Any], ctx: Contexto) -> str:
     archivos = [n for n in nombres.split("\0") if n]
     if not archivos:
         return _con_nota(repo, "Sin diferencias.")
+    denegados = [a for a in archivos if ctx.oculta(a)]  # se cuentan sin nombrarlos (auditoría A2)
+    archivos = [a for a in archivos if not ctx.oculta(a)]
     sensibles = [a for a in archivos if es_sensible(a)]
     visibles = [a for a in archivos if not es_sensible(a)]
     omitidos = visibles[MAX_ARCHIVOS_DIFF:]
     visibles = visibles[:MAX_ARCHIVOS_DIFF]
     partes = []
     if visibles:
-        if not sensibles and not omitidos:
+        if not sensibles and not omitidos and not denegados:
             datos = await repo.git(*base, "--", spec)
         else:
             datos = await repo.git_por_lotes(*base, rutas=visibles)
         partes.append(datos.decode("utf-8", errors="replace").rstrip("\n"))
     if sensibles:
         partes.append("Omitidos por sensibles: " + ", ".join(sensibles))
+    if denegados:
+        partes.append(f"Omitidos por una regla denegar: {len(denegados)} archivo(s).")
     if omitidos:
         partes.append(f"[… {len(omitidos)} archivos más omitidos; pide una ruta concreta …]")
     return _con_nota(repo, "\n\n".join(partes))

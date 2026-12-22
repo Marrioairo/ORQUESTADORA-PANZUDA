@@ -3,20 +3,36 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import os
-import re
 import shutil
+import sys
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
-from panzuda.herramientas.rutas import ES_WINDOWS, SENSIBLES, FueraDelDirectorio, es_sensible
+from panzuda.herramientas.rutas import (
+    ES_WINDOWS,
+    SENSIBLES,
+    FueraDelDirectorio,
+    coincide_ruta,
+    es_sensible,
+    expandir_glob,
+    segmentos_glob,
+)
 
 MAX_LINEAS_SIN_RANGO = 2000
 MAX_ENTRADAS_LISTAR = 500
 MAX_COINCIDENCIAS = 200
 MAX_BYTES_BUSQUEDA_PY = 2 * 1024 * 1024
 TIMEOUT_BUSCAR_S = 30
+# El texto se carga ya: si panzuda trabaja sobre su propio código, el modelo no cambia lo que se ejecutará.
+T = TypeVar("T")
+_BUSCADOR = Path(__file__).with_name("_buscador.py").read_text(encoding="utf-8")
 IGNORADOS = {".git", "node_modules", ".venv", "__pycache__"}
 
 
@@ -97,33 +113,59 @@ LEER_ARCHIVO = Herramienta(
 # --- listar --------------------------------------------------------------------------
 
 
+def _patron_invalido(patron: str, e: ValueError) -> ErrorHerramienta:
+    return ErrorHerramienta(f"Patrón inválido '{patron[:200]}': {e}")
+
+
+async def _recorrer_en_hilo(nombre: str, funcion: Callable[[Callable[[], None]], T]) -> T:
+    """``funcion(vigilar)`` en un hilo que no sobrevive al turno: ``vigilar`` lanza al agotar el tiempo o cancelar."""
+    fin = time.monotonic() + TIMEOUT_BUSCAR_S
+    cancelado = threading.Event()
+
+    def vigilar() -> None:
+        if cancelado.is_set() or time.monotonic() > fin:
+            raise ErrorHerramienta(f"{nombre} superó {TIMEOUT_BUSCAR_S} s; acota con una ruta o un patrón concretos.")
+
+    try:
+        return await asyncio.to_thread(funcion, vigilar)
+    finally:
+        cancelado.set()
+
+
 async def _listar(args: dict[str, Any], ctx: Contexto) -> str:
     base = _resolver(ctx, args.get("ruta"))
     if not base.is_dir():
         raise ErrorHerramienta(f"'{args.get('ruta', '.')}' no es un directorio.")
     patron = args.get("patron") or "*"
-    if patron.startswith(("/", "\\")) or ".." in Path(patron).parts:
+    if patron.startswith(("/", "\\")) or Path(patron).drive or ".." in Path(patron).parts:
         raise ErrorHerramienta("El patrón debe ser relativo y no puede contener '..'.")
 
-    def recorrer() -> tuple[list[str], bool]:
+    def recorrer(vigilar: Callable[[], None]) -> tuple[list[str], bool]:
         salida: list[str] = []
         try:
-            encontrados = sorted(base.glob(patron))
-        except (ValueError, NotImplementedError) as e:
-            raise ErrorHerramienta(f"Patrón inválido '{patron}': {e}") from None
+            encontrados = sorted(expandir_glob(base, patron, IGNORADOS, vigilar))
+        except ValueError as e:
+            raise _patron_invalido(patron, e) from None
         for p in encontrados:
+            vigilar()
             if any(parte in IGNORADOS for parte in p.relative_to(base).parts):
                 continue
             # El glob puede atravesar enlaces simbólicos: se filtra cada resultado por confinamiento.
-            if not ctx.confinamiento.contiene(p.resolve()):
+            try:
+                real = p.resolve()
+            except (OSError, RuntimeError):  # bucle de enlaces (RuntimeError hasta Python 3.12)
+                continue
+            if not ctx.confinamiento.contiene(real):
                 continue
             rel = ctx.confinamiento.relativa(p)  # p cuelga de base, que ya está resuelta
+            if ctx.oculta(rel, ctx.confinamiento.relativa(real)):
+                continue
             salida.append(rel + ("/" if p.is_dir() else ""))
             if len(salida) > MAX_ENTRADAS_LISTAR:
                 return salida[:MAX_ENTRADAS_LISTAR], True
         return salida, False
 
-    entradas, truncado = await asyncio.to_thread(recorrer)
+    entradas, truncado = await _recorrer_en_hilo("listar", recorrer)
     if not entradas:
         return "(sin resultados)"
     texto = "\n".join(entradas)
@@ -166,7 +208,18 @@ def _formatear_coincidencias(lineas: list[str]) -> str:
 async def _buscar_rg(rg: str, regex: str, base: Path, glob: str | None, ctx: Contexto) -> str:
     # Lista de argumentos sin shell; '-e' y '--' impiden que regex o ruta se lean como opciones.
     # --null separa la ruta del resto con NUL para poder filtrarla de forma fiable.
-    args = [rg, "--no-config", "-n", "--no-heading", "--null", "--color", "never", "--max-columns", "300"]
+    args = [
+        rg,
+        "--no-config",
+        "--no-messages",
+        "-n",
+        "--no-heading",
+        "--null",
+        "--color",
+        "never",
+        "--max-columns",
+        "300",
+    ]
     # En rg gana el ÚLTIMO glob que coincide: el del modelo va primero y las exclusiones después.
     if glob:
         args += ["--glob", glob]
@@ -201,7 +254,7 @@ async def _buscar_rg(rg: str, regex: str, base: Path, glob: str | None, ctx: Con
             real = Path(ruta) if Path(ruta).is_absolute() else ctx.confinamiento.raiz / ruta
             rel = ctx.confinamiento.relativa(real)
             # Post-filtro: la política de secretos manda, sea cual sea el glob del modelo.
-            if es_sensible(rel):
+            if es_sensible(rel) or ctx.oculta(rel):
                 continue
             lineas.append(f"{rel}:{resto}")
             if len(lineas) > MAX_COINCIDENCIAS:
@@ -225,44 +278,106 @@ async def _buscar_rg(rg: str, regex: str, base: Path, glob: str | None, ctx: Con
         return "(excluido: el archivo puede contener secretos; usa leer_archivo, que pide permiso)"
     if codigo in (0, 1):  # 0: hubo coincidencias (quizá todas filtradas); 1: ninguna
         return "(sin coincidencias)"
-    detalle = error.decode("utf-8", "replace").strip()[:500] or "sin mensaje"
+    # --no-messages calla los errores de lectura (nombrarían rutas que quizá están denegadas), no los de la regex.
+    detalle = error.decode("utf-8", "replace").strip()[:500] or "algún archivo no se pudo leer"
     raise ErrorHerramienta(f"buscar falló (código {codigo}): {detalle}")
 
 
-def _buscar_python(regex: str, base: Path, glob: str | None, ctx: Contexto) -> str:
-    try:
-        patron = re.compile(regex)
-    except re.error as e:
-        raise ErrorHerramienta(f"Expresión regular inválida: {e}") from None
+def _archivos_buscables(
+    base: Path, glob: str | None, ctx: Contexto, vigilar: Callable[[], None]
+) -> list[tuple[str, str]] | None:
+    """(ruta visible, ruta real) de lo que se puede buscar, o None si ``base`` es un archivo excluido."""
     archivos = [base] if base.is_file() else []
     if base.is_dir():
         for raiz, dirs, nombres in os.walk(base):
+            vigilar()
             dirs[:] = sorted(d for d in dirs if d not in IGNORADOS)
             archivos.extend(Path(raiz) / n for n in sorted(nombres))
-    coincidencias: list[str] = []
+    buscables: list[tuple[str, str]] = []
     for archivo in archivos:
-        real = archivo.resolve()
+        vigilar()
+        try:
+            real = archivo.resolve()
+            regular = real.is_file()  # abrir un FIFO bloquearía la búsqueda
+        except (OSError, RuntimeError):  # bucle de enlaces (RuntimeError hasta Python 3.12)
+            continue
         if not ctx.confinamiento.contiene(real):
             continue
         rel = ctx.confinamiento.relativa(real)
-        if es_sensible(rel) or (glob and not Path(rel).match(glob)):
+        if es_sensible(rel) or (glob and not coincide_ruta(f"**/{glob}", rel)):
             if base.is_file():
-                return "(excluido: el archivo puede contener secretos; usa leer_archivo, que pide permiso)"
+                return None
             continue
+        if ctx.oculta(rel) or not regular:
+            continue
+        buscables.append((rel, str(real)))
+    return buscables
+
+
+def _python_de_confianza(ctx: Contexto) -> str:
+    """El intérprete de panzuda o, si está en el proyecto (un .venv), el de base. Nunca uno dentro de la raíz.
+
+    Misma regla que ``cli.resolver_programa``: en la raíz el modelo puede escribir, y buscar no pregunta.
+    """
+    for candidato in (sys.executable, getattr(sys, "_base_executable", "")):
+        if not candidato:
+            continue
+        ruta = Path(candidato)
+        if not any(ctx.confinamiento.contiene(r.resolve()) for r in (ruta, ruta.parent)):
+            return str(ruta)
+    raise ErrorHerramienta(
+        "buscar no puede ejecutarse: no hay rg y el intérprete de Python está dentro del directorio de trabajo. "
+        "Instala ripgrep fuera del proyecto."
+    )
+
+
+async def _buscar_python(regex: str, base: Path, glob: str | None, ctx: Contexto) -> str:
+    """Motor sin rg: panzuda elige los archivos y la regex se aplica en un proceso que se puede matar."""
+    if glob:
         try:
-            if real.stat().st_size > MAX_BYTES_BUSQUEDA_PY:
-                continue
-            datos = real.read_bytes()
-        except OSError:
-            continue
-        if _es_binario(datos[:8192]):
-            continue
-        for n, linea in enumerate(datos.decode("utf-8", "replace").splitlines(), 1):
-            if patron.search(linea):
-                coincidencias.append(f"{rel}:{n}:{linea[:300]}")
-                if len(coincidencias) > MAX_COINCIDENCIAS:
-                    return _formatear_coincidencias(coincidencias)
-    return _formatear_coincidencias(coincidencias)
+            # Sin './' ni '/' iniciales y con '/' también en Windows: coincide_ruta compara segmento a segmento.
+            glob = "/".join(segmentos_glob(glob.lstrip("/")))
+        except ValueError as e:
+            raise _patron_invalido(glob, e) from None
+    python = _python_de_confianza(ctx)
+    archivos = await _recorrer_en_hilo("buscar", lambda vigilar: _archivos_buscables(base, glob, ctx, vigilar))
+    if archivos is None:
+        return "(excluido: el archivo puede contener secretos; usa leer_archivo, que pide permiso)"
+    pedido = {
+        "regex": regex,
+        "archivos": archivos,
+        "max_bytes": MAX_BYTES_BUSQUEDA_PY,
+        "max_coincidencias": MAX_COINCIDENCIAS,
+    }
+    # -I: sin PYTHON*, sin site de usuario y sin el directorio actual en sys.path. -S: sin site-packages, cuyos
+    # .pth se ejecutan al arrancar. El cwd tampoco es el proyecto, donde el modelo puede escribir.
+    proceso = await asyncio.create_subprocess_exec(
+        python,
+        "-I",
+        "-S",
+        "-c",
+        _BUSCADOR,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=os.path.dirname(python),
+    )
+    try:
+        salida, error = await asyncio.wait_for(proceso.communicate(json.dumps(pedido).encode()), TIMEOUT_BUSCAR_S)
+    except TimeoutError:
+        raise ErrorHerramienta(f"buscar superó {TIMEOUT_BUSCAR_S} s; acota con 'ruta' o 'glob'.") from None
+    finally:
+        if proceso.returncode is None:  # tiempo agotado, cancelación o fallo
+            with contextlib.suppress(ProcessLookupError):
+                proceso.kill()
+            await proceso.wait()
+    if proceso.returncode != 0:
+        detalle = error.decode("utf-8", "replace").strip()[-500:] or "sin mensaje"
+        raise ErrorHerramienta(f"buscar falló (código {proceso.returncode}): {detalle}")
+    respuesta = json.loads(salida)
+    if "error" in respuesta:
+        raise ErrorHerramienta(f"Expresión regular inválida: {respuesta['error']}")
+    return _formatear_coincidencias(respuesta["lineas"])
 
 
 def _rg(ctx: Contexto) -> str | None:
@@ -289,7 +404,7 @@ async def _buscar(args: dict[str, Any], ctx: Contexto) -> str:
     rg = _rg(ctx)
     if rg:
         return await _buscar_rg(rg, args["regex"], base, args.get("glob"), ctx)
-    return await asyncio.to_thread(_buscar_python, args["regex"], base, args.get("glob"), ctx)
+    return await _buscar_python(args["regex"], base, args.get("glob"), ctx)
 
 
 BUSCAR = Herramienta(

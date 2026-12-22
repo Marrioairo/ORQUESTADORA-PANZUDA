@@ -294,9 +294,18 @@ def leer_archivo(skill: Skill, pedido: str) -> str:
     return f"{skill.nombre}/{relativa}:\n{texto}"
 
 
-def _cuerpo(skill: Skill) -> str:
+def _ruta_en_raiz(ctx: Contexto, skill: Skill, relativa: str) -> str:
+    try:
+        return ctx.confinamiento.relativa(ctx.confinamiento.resolver(str(skill.carpeta / relativa)))
+    except FueraDelDirectorio as e:
+        raise ErrorHerramienta(f"Denegado: {e}.") from None
+
+
+def _cuerpo(skill: Skill, ctx: Contexto) -> str:
     texto = f"Skill {skill.nombre} ({skill.origen}):\n\n{skill.cuerpo}"
     apoyo = listar_apoyo(skill)
+    if skill.dentro_raiz:
+        apoyo = [a for a in apoyo if not ctx.oculta(_ruta_en_raiz(ctx, skill, a))]
     if apoyo:
         texto += "\n\nArchivos de apoyo (léelos con skill y 'archivo'):\n" + "\n".join(f"- {a}" for a in apoyo)
     return texto
@@ -322,16 +331,23 @@ def herramienta(obtener: Callable[[], dict[str, Skill]], emitir: Callable[[objec
     def buscar(args: dict[str, Any]) -> Skill | None:
         return obtener().get(str(args.get("nombre", "")))
 
-    async def ejecutar(args: dict[str, Any], _ctx: Contexto) -> str:
+    def pedido(args: dict[str, Any]) -> str | None:
+        # Sin espacios alrededor, como hace Confinamiento.resolver: la política debe mirar la ruta que se abrirá.
+        return str(args.get("archivo") or "").strip() or None
+
+    async def ejecutar(args: dict[str, Any], ctx: Contexto) -> str:
         skill = buscar(args)
         if skill is None:
             disponibles = ", ".join(sorted(obtener())) or "ninguna"
             raise ErrorHerramienta(f"No hay ninguna skill '{args.get('nombre')}'. Disponibles: {disponibles}.")
-        archivo = args.get("archivo") or None
+        archivo = pedido(args)
+        # La política ya miró las reglas de skill y lectura; aquí, también las de leer_archivo (auditoría A2).
+        if skill.dentro_raiz and ctx.oculta(_ruta_en_raiz(ctx, skill, archivo or ARCHIVO)):
+            raise ErrorHerramienta("Denegado: una regla denegar prohíbe leer ese archivo.")
         if archivo is None:
-            texto = await asyncio.to_thread(_cuerpo, skill)
+            texto = await asyncio.to_thread(_cuerpo, skill, ctx)
         else:
-            texto = await asyncio.to_thread(leer_archivo, skill, str(archivo))
+            texto = await asyncio.to_thread(leer_archivo, skill, archivo)
         emitir(SkillCargada(skill.nombre, skill.origen, archivo))  # en la corrutina, nunca en el hilo (§7 Minor 7)
         return texto
 
@@ -339,7 +355,7 @@ def herramienta(obtener: Callable[[], dict[str, Skill]], emitir: Callable[[objec
         skill = buscar(args)
         if skill is None or not skill.dentro_raiz:
             return []
-        return [str(skill.carpeta / str(args.get("archivo") or ARCHIVO))]  # la política la resuelve (§7.2 B)
+        return [str(skill.carpeta / (pedido(args) or ARCHIVO))]  # la política la resuelve (§7.2 B)
 
     return Herramienta(
         nombre=NOMBRE_HERRAMIENTA,

@@ -19,7 +19,7 @@ from panzuda.mensajes import (
     Uso,
     fusionar_usuarios,
 )
-from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, ProveedorHTTP, leer_limitado
+from panzuda.proveedores.base import ErrorListado, EsquemaHerramienta, ProveedorHTTP, leer_limitado, lineas
 
 
 def mensajes_a_openai(mensajes: list[Mensaje], reenviar_razonamiento: str) -> list[dict[str, Any]]:
@@ -111,7 +111,7 @@ class ProveedorOpenAI(ProveedorHTTP):
                     texto = await leer_limitado(r)
                     yield self.error_de_estado(r.status_code, texto, modelo)
                     return
-                async for evento in _parsear_sse(r.aiter_lines()):
+                async for evento in _parsear_sse(lineas(r)):
                     yield evento
         except Exception as e:  # noqa: BLE001 - CancelledError no es Exception y se propaga
             yield self.error_de_excepcion(e)

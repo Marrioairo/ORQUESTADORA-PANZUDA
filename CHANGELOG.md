@@ -2,6 +2,25 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.17.1] - 2026-12-22 · Auditoría del repositorio
+Spec: `docs/designs/2026-12-22-auditoria.md`.
+
+### Seguridad
+- Una regla `denegar` de lectura vale ahora para todo lo que muestra archivos: `buscar`, `listar`, `git_diff`, `git_estado`, `skill`, el diff que devuelven `editar` y `escribir_archivo` y el que se envía al pedir un mensaje a `/commit`. Antes solo se respetaba al pedir esa ruta por su nombre.
+- El modelo no puede escribir en la configuración ni en los datos de panzuda, aunque arranques en una carpeta que los contenga. En modo `automatico`, un comando aún puede hacerlo.
+- Más archivos sensibles: otras claves SSH, almacenes de claves, `.netrc`, `.npmrc`, `.pypirc`, `.kube/config`, `*.tfstate`, `*.tfvars`, `.git/config`…
+- También se deniega `rm -rf /home/`.
+
+### Corregido
+- Un comando, una ruta o un patrón hostil ya no cuelga la política, `listar` ni `buscar`.
+- Sin `rg`, `buscar` aplica la regex en un proceso aparte: una expresión catastrófica agota el tiempo en vez de congelar panzuda, y Ctrl+C funciona. Si tanto `rg` como Python están dentro de la carpeta donde arrancas (p. ej. tu carpeta personal), `buscar` da un error claro: instala uno fuera o arranca en el proyecto.
+- `--resume` y el stream ya no pierden texto con separadores de línea Unicode (U+2028, U+0085).
+- Un carácter Unicode incompleto o un nombre de archivo que no es UTF-8 ya no impide guardar la sesión ni seguir hablando con el modelo.
+- Argumentos muy anidados, enteros enormes, `NaN` y esquemas MCP con `"type": ["string", "null"]` ya no terminan el turno.
+- El `pattern` de las herramientas MCP busca, como manda JSON Schema.
+- Un bucle de enlaces simbólicos ya no termina el turno en Python 3.11.
+- Declarar una herramienta CLI llamada `git_estado`, `git_diff` o `git_log` da un error claro.
+
 ## [0.17.0] - 2026-12-21 · F12: skills
 
 ### Añadido

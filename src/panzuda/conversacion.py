@@ -26,6 +26,8 @@ from panzuda.mensajes import (
     RazonamientoDelta,
     TextoDelta,
     Uso,
+    texto_valido,
+    valor_valido,
 )
 from panzuda.permisos import Decision, Politica
 from panzuda.proveedores import Provider
@@ -243,7 +245,7 @@ class Conversacion:
         La cancelación se propaga (CancelledError) después de reparar el historial.
         """
         previo = len(self.historial)
-        self.historial.append(Mensaje("user", entrada))
+        self.historial.append(Mensaje("user", texto_valido(entrada)))
         self._pendientes = []
         self.uso_turno = None
         try:
@@ -293,7 +295,8 @@ class Conversacion:
         avisar = al_evento or (lambda _e: None)
         nativas = opciones is not None and opciones.modo == "nativo"
         esquemas = opciones.registro.esquemas() if nativas and opciones else []
-        texto_sistema = sistema(str(opciones.contexto.confinamiento.raiz) if opciones else "", opciones, self.bloque())
+        raiz = str(opciones.contexto.confinamiento.raiz) if opciones else ""
+        texto_sistema = texto_valido(sistema(raiz, opciones, self.bloque()) or "")
         max_pasos = opciones.max_pasos if opciones else 1
         uso: Uso | None = None
         invalidas = 0
@@ -312,6 +315,7 @@ class Conversacion:
             llamadas = r.llamadas
             if opciones is not None and opciones.modo == "json":
                 llamadas, errores_formato = protocolo_json.extraer(r.texto)
+            llamadas = [protocolo_json.normalizar(ll) for ll in llamadas]
 
             if not llamadas and not errores_formato:
                 self.historial.append(Mensaje("assistant", r.texto, razonamiento=r.razonamiento or None, extra=r.extra))
@@ -416,7 +420,12 @@ class Conversacion:
                 break
             elif isinstance(evento, Fin):
                 break
-        r.texto, r.razonamiento = "".join(texto), "".join(razonamiento)
+        # Se une antes de sanear: un par de sustitutos puede llegar partido entre dos deltas (auditoría A4).
+        r.texto, r.razonamiento = texto_valido("".join(texto)), texto_valido("".join(razonamiento))
+        try:
+            r.extra = valor_valido(r.extra)
+        except (RecursionError, ValueError):
+            r.extra = None  # demasiado anidados o con NaN: el proveedor reconstruye el mensaje
         return r, uso
 
     def _anotar(
@@ -503,13 +512,15 @@ class Conversacion:
                 False,
                 "",
             )
+        if llamada.invalida:
+            return _Ejecutada(self._fallo(llamada, f"Error: {llamada.invalida}.", avisar), True, False, "")
         try:
             args = json.loads(llamada.argumentos_json or "{}")
         except json.JSONDecodeError as e:
             return _Ejecutada(
                 self._fallo(llamada, f"Error: los argumentos no son JSON válido ({e.msg}).", avisar), True, False, ""
             )
-        errores = validar(herramienta.parametros, args)
+        errores = validar(herramienta.parametros, args, buscar=herramienta.origen == "mcp")
         if errores:
             return _Ejecutada(
                 self._fallo(llamada, "Error: argumentos inválidos: " + "; ".join(errores), avisar), True, False, ""
@@ -586,9 +597,12 @@ class Conversacion:
         avisar(EjecucionHerramienta(herramienta.nombre, args))
         inicio = time.monotonic()
         salida, ok, cancelada = "", False, False
+        contexto = replace(
+            opciones.contexto, avisar=avisar, ruta_denegada=lambda rutas: politica.ruta_denegada(herramienta, rutas)
+        )
         try:
             try:
-                salida = await herramienta.ejecutar(args, replace(opciones.contexto, avisar=avisar))
+                salida = await herramienta.ejecutar(args, contexto)
                 ok = True
             except ErrorHerramienta as e:
                 salida, ok = f"Error: {e}", False
@@ -612,6 +626,7 @@ class Conversacion:
                     con_resultado = True
                 except OSError as e:
                     avisar(AvisoEvidencia(f"no se pudo registrar el resultado: {e.strerror or e}"))
+        salida = texto_valido(salida)  # p. ej. un nombre de archivo que no es UTF-8 (auditoría A4)
         contenido = recortar(opciones.redactar(salida))
         if evidencias is not None:
             # F8.1 §2.1: delante, para que el truncado no lo corte.
@@ -626,6 +641,7 @@ class Conversacion:
 
     @staticmethod
     def _fallo(llamada: LlamadaHerramienta, mensaje: str, avisar: Callable[[EventoTurno], None]) -> str:
+        mensaje = texto_valido(mensaje)
         avisar(ResultadoHerramienta(llamada.nombre, False, mensaje))
         return mensaje
 

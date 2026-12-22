@@ -78,7 +78,7 @@ def redactar_json(texto: str, redactar: Callable[[str], str]) -> str:
     """Redacta los valores de texto de un JSON sin romperlo; si no es JSON, redacta el texto (F4 §2.2)."""
     try:
         valor = json.loads(texto)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return redactar(texto)
     redactado = redactar_valor(valor, redactar)
     return texto if redactado == valor else json.dumps(redactado, ensure_ascii=False)
@@ -475,7 +475,8 @@ def leer(ruta: Path) -> DatosSesion:
         texto = ruta.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
         raise ErrorSesion(f"no se pudo leer {ruta}: {e.strerror or e}") from None
-    for n, linea in enumerate(texto.splitlines(), 1):
+    # Solo \n: splitlines también parte por U+2028 o U+0085, que json.dumps deja sin escapar (auditoría A3).
+    for n, linea in enumerate(texto.split("\n"), 1):
         if not linea.strip():
             continue
         try:

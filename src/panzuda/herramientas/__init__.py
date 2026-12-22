@@ -33,6 +33,12 @@ class Contexto:
     cambios: RegistroCambios | None = None
     # Instantánea de confianza del repositorio git (F10.1 §6 B2); vive en Estado y se comparte por referencia.
     git: EstadoGit | None = None
+    # Rutas (visible y real) que una regla denegar oculta a la herramienta en curso (auditoría A2). La rellena
+    # Conversacion._ejecutar con la política y la herramienta de cada llamada.
+    ruta_denegada: Callable[[list[str]], bool] | None = None
+
+    def oculta(self, *rutas: str) -> bool:
+        return self.ruta_denegada is not None and self.ruta_denegada(list(rutas))
 
 
 @dataclass

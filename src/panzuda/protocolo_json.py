@@ -15,10 +15,42 @@ import json
 import re
 from typing import Any
 
-from panzuda.mensajes import LlamadaHerramienta
+from panzuda.mensajes import LlamadaHerramienta, texto_valido, tiene_sustitutos, valor_valido
 
+MAX_INVALIDOS = 500  # caracteres de unos argumentos rechazados que se conservan en el historial
 _BLOQUE = re.compile(r"```herramienta[ \t]*\r?\n(.*?)```", re.DOTALL)
 _APERTURA = re.compile(r"```herramienta\b")
+
+
+def motivo_json(e: ValueError | RecursionError) -> str:
+    """Motivo corto por el que ``json.loads`` rechazó un texto del modelo."""
+    if isinstance(e, json.JSONDecodeError):
+        return e.msg
+    return "demasiados niveles" if isinstance(e, RecursionError) else "número demasiado grande o no finito"
+
+
+def normalizar(llamada: LlamadaHerramienta) -> LlamadaHerramienta:
+    """La llamada del modelo tal como puede guardarse, enviarse y ejecutarse (auditoría A4 y A5).
+
+    Se comprueba ANTES de sanear: escribir U+FFFD donde el modelo quiso otra cosa sería peor que rechazar. Los
+    argumentos rechazados se sustituyen: quedan en el historial y volverían a fallar al guardarlo o enviarlo. Un
+    JSON simplemente mal escrito se deja como está: lo rechaza ``Conversacion._ejecutar``.
+    """
+    crudo = llamada.argumentos_json
+    invalida = None
+    try:
+        valor = json.loads(texto_valido(crudo) or "{}")
+        if tiene_sustitutos(crudo) or valor_valido(valor) != valor:
+            invalida = "argumentos inválidos: un texto lleva un carácter Unicode incompleto (sustituto UTF-16 suelto)"
+    except json.JSONDecodeError:
+        if tiene_sustitutos(crudo):
+            invalida = "los argumentos no son JSON válido y llevan un carácter Unicode incompleto"
+    except (ValueError, RecursionError) as e:
+        invalida = f"los argumentos no son JSON válido ({motivo_json(e)})"
+    argumentos = texto_valido(crudo)
+    if invalida:
+        argumentos = json.dumps({"argumentos_invalidos": argumentos[:MAX_INVALIDOS]}, ensure_ascii=False)
+    return LlamadaHerramienta(texto_valido(str(llamada.id)), texto_valido(str(llamada.nombre)), argumentos, invalida)
 
 
 def instrucciones(esquemas: list[dict[str, Any]]) -> str:
@@ -52,6 +84,9 @@ def extraer(texto: str, primer_id: int = 1) -> tuple[list[LlamadaHerramienta], l
         except json.JSONDecodeError as e:
             errores.append(f"Bloque {i + 1}: JSON inválido ({e.msg}, línea {e.lineno}).")
             continue
+        except (ValueError, RecursionError) as e:  # un entero enorme o demasiados niveles (auditoría A5)
+            errores.append(f"Bloque {i + 1}: JSON inválido ({motivo_json(e)}).")
+            continue
         if not isinstance(datos, dict) or not isinstance(datos.get("nombre"), str):
             errores.append(f"Bloque {i + 1}: debe ser un objeto con 'nombre' (texto) y 'argumentos' (objeto).")
             continue
@@ -59,11 +94,12 @@ def extraer(texto: str, primer_id: int = 1) -> tuple[list[LlamadaHerramienta], l
         if not isinstance(argumentos, dict):
             errores.append(f"Bloque {i + 1}: 'argumentos' debe ser un objeto.")
             continue
-        llamadas.append(
-            LlamadaHerramienta(
-                f"j{primer_id + len(llamadas)}", datos["nombre"], json.dumps(argumentos, ensure_ascii=False)
-            )
-        )
+        try:
+            argumentos_json = json.dumps(argumentos, ensure_ascii=False)
+        except RecursionError as e:
+            errores.append(f"Bloque {i + 1}: JSON inválido ({motivo_json(e)}).")
+            continue
+        llamadas.append(LlamadaHerramienta(f"j{primer_id + len(llamadas)}", datos["nombre"], argumentos_json))
     return llamadas, errores
 
 

@@ -26,6 +26,7 @@ from panzuda.config import (
     ErrorConfig,
     Perfil,
     comprobar_envio_clave,
+    dir_config,
     separar_modelo,
     validar_url,
 )
@@ -57,7 +58,15 @@ from panzuda.herramientas.git import sin_git
 from panzuda.herramientas.hallazgos import registrar_hallazgo
 from panzuda.herramientas.rutas import Confinamiento
 from panzuda.mcp import TOPE_HERRAMIENTAS_PROVEEDOR, ClienteMcp, ServidorMcp, herramientas_mcp, mensaje_bloqueo_mcp
-from panzuda.mensajes import CambioProveedor, ErrorProveedor, EsperaProveedor, RazonamientoDelta, TextoDelta, Uso
+from panzuda.mensajes import (
+    CambioProveedor,
+    ErrorProveedor,
+    EsperaProveedor,
+    RazonamientoDelta,
+    TextoDelta,
+    Uso,
+    texto_valido,
+)
 from panzuda.permisos import Politica, Reglas, cargar_reglas_proyecto, parsear_reglas
 from panzuda.privacidad import (
     ARCHIVO_PROYECTO,
@@ -159,6 +168,8 @@ class Estado:
             parsear_reglas(config.permitir, extra), [*parsear_reglas(config.denegar, extra), *denegar_proyecto]
         )
         self.politica = Politica(config.permisos, self.confinamiento, reglas)
+        # Si panzuda arranca en una carpeta que contiene su configuración o sus datos, el modelo no los toca.
+        self.politica.proteger([config.ruta, self.dir_skills_usuario(), dir_config(), sesiones.dir_datos()])
         if self.politica.modo == "automatico" and AVISO_AUTOMATICO not in config.avisos:
             config.avisos.append(AVISO_AUTOMATICO)  # también si viene de config.toml (p. ej. heredado de F2)
         self.confirmar = confirmar
@@ -861,7 +872,7 @@ def visible(texto: str) -> str:
 
 def _seguro(redactor: Redactor, texto: str) -> str:
     """Texto ajeno listo para rich: redactado, sin caracteres de control y sin markup."""
-    return escape(visible(redactor(texto)))
+    return escape(visible(redactor(texto_valido(texto))))
 
 
 def _args_cortos(argumentos: dict[str, object]) -> str:

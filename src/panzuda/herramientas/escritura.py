@@ -180,13 +180,18 @@ def _vista_editar(args: dict[str, Any], ctx: Contexto) -> str:
     return diff_unificado(original.contenido, nuevo, rel)
 
 
+def _mostrable(ctx: Contexto, rel: str, diff: str) -> str:
+    """El diff para el modelo, salvo si una regla ``denegar`` le prohíbe leer el archivo (auditoría A2)."""
+    return "(diff omitido: una regla denegar prohíbe leer este archivo)" if ctx.oculta(rel) else diff
+
+
 async def _editar(args: dict[str, Any], ctx: Contexto) -> str:
     def hacer() -> str:
         real, rel, original, nuevo = _preparar_edicion(args, ctx)
         _escribir_registrado(ctx, real, rel, original, nuevo, original.bom)
         diff = diff_unificado(original.contenido, nuevo, rel)
         mas, menos = _contar(diff)
-        return f"Editado {rel} (+{mas} −{menos} líneas).\n{diff}"
+        return f"Editado {rel} (+{mas} −{menos} líneas).\n{_mostrable(ctx, rel, diff)}"
 
     return await asyncio.to_thread(hacer)
 
@@ -251,7 +256,7 @@ async def _escribir_archivo(args: dict[str, Any], ctx: Contexto) -> str:
             return f"Creado {rel} ({lineas} líneas)."
         diff = diff_unificado(original.contenido, contenido, rel)
         mas, menos = _contar(diff)
-        return f"Sobrescrito {rel} (+{mas} −{menos} líneas).\n{diff}"
+        return f"Sobrescrito {rel} (+{mas} −{menos} líneas).\n{_mostrable(ctx, rel, diff)}"
 
     return await asyncio.to_thread(hacer)
 
