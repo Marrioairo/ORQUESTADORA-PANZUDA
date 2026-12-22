@@ -62,6 +62,10 @@ class Redactor:
         if secreto and len(secreto) >= _LONGITUD_MINIMA_SECRETO:
             self._secretos.add(secreto)
 
+    def contiene_secreto(self, texto: str) -> bool:
+        """Solo secretos registrados: el patrón de cabeceras no cuenta (F12.1 §2.3)."""
+        return any(s in texto for s in self._secretos)
+
     def __call__(self, texto: str) -> str:
         if not texto:
             return texto

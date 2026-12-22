@@ -92,10 +92,12 @@ async def _turno(estado: Estado, proveedor: Provider, tarea: str, salida: TextIO
     if estado.modo_plan:
         tarea = plan.entrada_plan(tarea)
     estado.eventos.emitir(TurnoIniciado(id_, tarea, "no_interactivo"))
+    numero = estado.cambios.siguiente_numero()
     codigo: int | None = None
     cancelado = False
     try:
         codigo = await _turno_sin_eventos(estado, proveedor, tarea, salida, timeout, id_)
+        await estado.hooks_turno(codigo == EXIT_OK, numero)  # fuera de --timeout: tienen el suyo (F12.1 §2.6)
         return codigo
     except asyncio.CancelledError:
         cancelado = True
@@ -103,7 +105,7 @@ async def _turno(estado: Estado, proveedor: Provider, tarea: str, salida: TextIO
     finally:
         if cancelado:
             estado.eventos.emitir(TurnoCancelado(id_))
-        estado.eventos.emitir(TurnoTerminado(id_, codigo == EXIT_OK))
+        estado.eventos.emitir(TurnoTerminado(id_, codigo == EXIT_OK and not cancelado))
 
 
 async def _turno_sin_eventos(

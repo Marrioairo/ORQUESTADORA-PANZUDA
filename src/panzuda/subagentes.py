@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import asyncio
 import shlex
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ from panzuda.privacidad import DESCRIPCION
 
 if TYPE_CHECKING:
     from panzuda.config import Config
+    from panzuda.hooks import Hooks
     from panzuda.permisos import Politica
     from panzuda.proveedores import Provider
 
@@ -163,6 +165,7 @@ class Delegador:
         instrucciones: Callable[[], tuple[str, str] | None],
         registrar_uso: Callable[[str, Uso], None],
         etiqueta_activa: Callable[[], str],
+        hooks: Callable[[], Hooks | None] = lambda: None,
     ) -> None:
         self.config = config
         self._resolver = resolver
@@ -173,6 +176,7 @@ class Delegador:
         self._instrucciones = instrucciones
         self._registrar_uso = registrar_uso
         self._etiqueta_activa = etiqueta_activa
+        self._hooks = hooks
         self._semaforo = asyncio.Semaphore(MAX_PARALELO)
         self._lock = asyncio.Lock()  # una confirmación a la vez
         self._retenidos: list[tuple[Callable[[object], None], object]] = []
@@ -234,17 +238,36 @@ class Delegador:
         rol = roles(self.config).get(args["rol"])
         externo = self._preparar_externo(rol, args, contexto) if rol and rol.externo else None
         preparado = None if externo else self._preparar(args)
-        self._activos += 1
-        try:
+        with self._contada():
             async with self._semaforo:
                 if externo is not None:
                     return await self._correr_externo(externo, contexto)
                 assert preparado is not None
                 return await self._correr(preparado, args["brief"], contexto)
+
+    @contextmanager
+    def _contada(self) -> Iterator[None]:
+        """Cuenta una llamada en curso: ``_cancelando`` vale hasta que termina la última del paso."""
+        self._activos += 1
+        try:
+            yield
         finally:
             self._activos -= 1
             if self._activos == 0:
                 self._cancelando = False  # la cancelación de un paso no afecta al siguiente
+
+    @asynccontextmanager
+    async def sin_pregunta(self) -> AsyncIterator[None]:
+        """Envuelve un hook (F12.1 §2.6): al salir no hay ninguna confirmación abierta y se puede pintar.
+
+        La llamada cuenta como activa mientras tanto. Si no, un Ctrl+C en la pregunta de un hermano se
+        olvidaría y esta seguiría adelante.
+        """
+        with self._contada():
+            yield
+            await self._esperar_pregunta()
+            if self._cancelando:
+                raise asyncio.CancelledError
 
     def _preparar(self, args: dict[str, Any]) -> _Preparado:
         tabla = roles(self.config)
@@ -292,6 +315,7 @@ class Delegador:
             redactar=self._redactar,
             instrucciones=self._instrucciones(),
             prompt_rol=rol.prompt,
+            hooks=self._hooks(),
         )
         self._emitir(destino, InicioSubagente(rol.nombre, activa[0]))
         resultado = None

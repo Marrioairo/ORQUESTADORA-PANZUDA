@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Versión 0.17: fases F0–F12.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija. Desde F10.1, el modelo consulta **git** (estado, diff, log) y tú confirmas sus cambios con `/commit`, en una rama por tarea si quieres, o de forma automática con `/git auto on`. Desde F11, el **modo plan** investiga sin tocar nada y te propone un plan que apruebas, y el **modo autónomo** encadena turnos hacia un objetivo con límites de turnos y de tiempo. Desde F12, las **skills** le dan instrucciones para tipos de tarea concretos sin gastar tokens hasta que las necesita.
+**Versión 0.18: fases F0–F12.1.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija. Desde F10.1, el modelo consulta **git** (estado, diff, log) y tú confirmas sus cambios con `/commit`, en una rama por tarea si quieres, o de forma automática con `/git auto on`. Desde F11, el **modo plan** investiga sin tocar nada y te propone un plan que apruebas, y el **modo autónomo** encadena turnos hacia un objetivo con límites de turnos y de tiempo. Desde F12, las **skills** le dan instrucciones para tipos de tarea concretos sin gastar tokens hasta que las necesita. Desde F12.1, los **hooks** ejecutan tus programas antes o después de cada herramienta y al terminar un turno.
 
 | Fase | Contenido |
 |---|---|
@@ -31,6 +31,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F11.0 | Bus de eventos y registro de comandos (interno) |
 | F11 | Modo plan (`/plan`, `-p --plan`) y modo autónomo (`/auto`) |
 | F12 | Skills: catálogo en el prompt y herramienta `skill` (`/skills`) |
+| F12.1 | Hooks: programas del usuario antes y después de una herramienta y al terminar un turno (`/hooks`) |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -228,6 +229,61 @@ Para trabajar con código o datos de clientes sin que salgan hacia una API en la
   - las skills de un repositorio son texto del repositorio, como su `AGENTS.md`: revisa las de un repositorio ajeno con `/skills` antes de trabajar;
   - para desactivarlas: `denegar = ["skill(*)"]`, o por nombre (`skill(audit*)`). El catálogo las sigue anunciando, pero la herramienta las deniega; para que no aparezcan, borra o mueve su carpeta.
 - **Límites:** 50 skills, cuerpos de hasta 20 000 caracteres y catálogo de hasta 6000. Los sub-agentes no reciben `skill`.
+
+### Hooks (F12.1)
+- **Qué son:** programas tuyos que panzuda ejecuta en momentos fijos. Se declaran **solo** en tu `config.toml`; un repositorio no puede declararlos.
+
+  | Evento | Cuándo | Qué puede hacer |
+  |---|---|---|
+  | `antes_herramienta` | la llamada ya está permitida y va a ejecutarse | bloquearla |
+  | `despues_herramienta` | la herramienta terminó, bien o mal | añadir texto a lo que ve el modelo |
+  | `turno_terminado` | acabó un turno que no cancelaste | avisarte |
+
+  ```toml
+  [[hooks]]
+  evento = "despues_herramienta"
+  herramientas = ["editar", "escribir_archivo"]   # patrones; por defecto, todas
+  comando = ["ruff", "format", "--quiet", "."]    # sin shell; siempre estos argumentos
+  timeout_s = 30                                  # 1-600
+  nombre = "formatear"
+  ubicacion = "local"                             # local | propia | nube (por defecto)
+  ```
+- **Qué recibe:** un JSON por la entrada estándar con `evento`, `raiz` y, según el evento, `herramienta`, `argumentos`, `rutas`, `ok` y `resultado`. Para decidir por ruta usa `rutas`, que viene normalizada, y no `argumentos.ruta`, que está como la escribió el modelo. En Windows, compara sin distinguir mayúsculas.
+- **Qué responde:** su código de salida.
+  - **0:** todo bien.
+  - **2:** en `antes_herramienta` bloquea, y en `despues_herramienta` añade su texto al resultado; en los dos casos el modelo lee lo que el hook escriba en stderr (hasta 2000 caracteres). En `turno_terminado`, el texto te lo muestra a ti.
+  - **Cualquier otra cosa** (otro código, tiempo agotado, programa que no existe): `antes_herramienta` **bloquea**; los demás solo avisan.
+
+  Ejemplo de bloqueo (`C:/hooks/intocable.py`, con `comando = ["python", "C:/hooks/intocable.py"]`):
+
+  ```python
+  import json
+  import sys
+
+  datos = json.load(sys.stdin)
+  if any(f"{r.lower()}/".startswith("contratos/") for r in datos["rutas"]):  # la carpeta y su contenido
+      print("contratos/ no se toca", file=sys.stderr)
+      sys.exit(2)
+  ```
+- **Un hook no sustituye a `denegar`.** Solo ve las llamadas del modelo a las herramientas que indicas, no sus efectos:
+  - uno de `editar` no impide escribir con `escribir_archivo`, con un comando o con una herramienta MCP;
+  - `buscar` y `git_diff` pueden mostrar archivos que no están en `rutas`: para proteger lecturas usa `denegar`;
+  - no ve lo que hace por dentro un agente externo, ni tus órdenes (`/commit`, `/deshacer`…).
+- **Hooks que cambian archivos:** si un formateador cambia un archivo que panzuda acaba de escribir, `/deshacer` lo sigue devolviendo a como estaba antes de la edición, y el modelo recibe el aviso de volver a leerlo.
+  - Los archivos que solo cambió el hook no entran en `/deshacer` ni en el auto-commit.
+  - Si tú u otro agente cambiáis el mismo archivo mientras corre el hook, ese cambio cuenta como del hook, y `/deshacer` lo borra.
+  - `turno_terminado` corre después del auto-commit: para formatear usa `despues_herramienta`.
+- **Seguridad:**
+  - el programa no puede estar en el proyecto, ni tampoco un argumento con ruta absoluta. Corre con el entorno sin secretos ni variables que carguen código (`LD_PRELOAD`, `NODE_OPTIONS`, `BASH_ENV`…);
+  - **corre sin pedir permiso y en la carpeta del proyecto.** Si carga código o configuración de ahí (`npx`, `make`, `python -m`, `python -c`, plugins de `prettier`, un script con ruta relativa), ejecuta lo que el modelo haya podido escribir;
+  - `antes_herramienta` recibe la llamada exacta. Si contiene el valor de una clave o de una variable de `entorno_pasar`, se bloquea: con `entorno_pasar = ["HOME"]` se bloquearía cualquier ruta absoluta de tu carpeta personal;
+  - en modo privado, un hook sin `ubicacion = "local"` (o `"propia"`, si el nivel la admite) no se ejecuta, y si es `antes_herramienta`, bloquea.
+- **Detalles:**
+  - `ok` es cierto aunque las pruebas del bucle sigan en rojo o un comando salga con error: el código del comando está en `resultado`;
+  - `-p --timeout` no incluye los hooks de `turno_terminado`, que tienen su propio `timeout_s`;
+  - los programas de npm en Windows son `.cmd` y se rechazan: declara `node.exe` y la ruta absoluta del script;
+  - un proceso que el hook deje en segundo plano se mata al terminar (en Windows puede sobrevivir).
+- **`/hooks`** los lista y avisa de los que no van a funcionar: un programa que no existe o un nombre de herramienta mal escrito.
 
 ### Alcance, evidencias y hallazgos (F8 y F8.1)
 - **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.

@@ -135,6 +135,7 @@ class Config:
     # Herramientas CLI declarativas ya validadas: {nombre: DeclaracionCli} (F5.5 §2.4).
     herramientas_cli: dict[str, Any] = field(default_factory=dict)
     mcp: dict[str, Any] = field(default_factory=dict)  # [mcp.<servidor>] (F5.6)
+    hooks: list[Any] = field(default_factory=list)  # [[hooks]]: DeclaracionHook (F12.1 §2.1)
     # Archivo de alcance que se carga al arrancar (F8 §2.8); relativo al directorio de config.toml.
     alcance: Path | None = None
     # Nivel de privacidad compartido por todos los proveedores (F9 §2.4).
@@ -341,6 +342,7 @@ def cargar(ruta: Path | None = None) -> Config:
         "delegar_modelos",
         "herramientas_cli",
         "mcp",
+        "hooks",
         "alcance",
         "privacidad",
     }
@@ -382,6 +384,7 @@ def cargar(ruta: Path | None = None) -> Config:
         entorno_excluir=listas["entorno_excluir"],
         herramientas_cli=herramientas_cli,
         mcp=mcp,
+        hooks=_hooks(datos.get("hooks", []), ruta),
     )
     if "privacidad" in datos:
         from panzuda.privacidad import NIVELES
@@ -474,6 +477,17 @@ def _mcp(datos: object, perfiles: Mapping[str, Perfil], cli: frozenset[str], rut
         except ErrorPlantilla as e:
             raise ErrorConfig(f"{ruta}: [mcp.{nombre}]: {e}") from None
     return salida
+
+
+def _hooks(datos: object, ruta: Path) -> list[Any]:
+    """Valida ``[[hooks]]`` (F12.1 §2.1)."""
+    from panzuda.herramientas.cli import ErrorPlantilla
+    from panzuda.hooks import leer_hooks
+
+    try:
+        return list(leer_hooks(datos))
+    except ErrorPlantilla as e:
+        raise ErrorConfig(f"{ruta}: {e}") from None
 
 
 def _agente_externo(nombre: str, tabla: dict[str, Any], perfiles: Mapping[str, Perfil], donde: str) -> dict[str, Any]:

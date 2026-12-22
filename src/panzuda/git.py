@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from panzuda.herramientas import ErrorHerramienta
-from panzuda.herramientas.cli import path_seguro, resolver_programa, ruta_path
-from panzuda.herramientas.ejecucion import ENTORNO_EXCLUIR_DEFECTO, entorno_filtrado, matar_arbol
+from panzuda.herramientas.cli import entorno_saneado, resolver_programa, ruta_path
+from panzuda.herramientas.ejecucion import matar_arbol
 from panzuda.herramientas.rutas import ES_WINDOWS, Confinamiento
 
 if TYPE_CHECKING:
@@ -59,9 +59,6 @@ _ULTIMOS = {
     "external",
 }
 _COMPLETAS = {"core.worktree", "core.sshcommand", "sequence.editor", "uploadpack.packobjectshook"}
-# Variables que pueden cargar bibliotecas o módulos desde la raíz (§6.2 MN3, §6.3).
-_QUITAR = ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "GCONV_PATH", "PATH")
-_LISTAS_BIBLIOTECAS = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH")
 _OPERACIONES = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
 _versiones: dict[str, tuple[int, ...]] = {}
 
@@ -170,16 +167,8 @@ def dir_hooks(confinamiento: Confinamiento) -> Path:
 
 
 def _entorno(ctx: Contexto) -> dict[str, str]:
-    """Entorno de git: sin secretos, sin GIT_*, sin variables de carga de bibliotecas y con listas saneadas."""
-    raiz = ctx.confinamiento.raiz
-    base = entorno_filtrado(os.environ, ctx.entorno_nombres, (*ENTORNO_EXCLUIR_DEFECTO, *ctx.entorno_patrones))
-    entorno = {k: v for k, v in base.items() if not k.upper().startswith("GIT_") and k.upper() not in _QUITAR}
-    for nombre in _LISTAS_BIBLIOTECAS:
-        entorno.pop(nombre, None)
-        valor = path_seguro(os.environ.get(nombre, ""), raiz, windows=False) if not ES_WINDOWS else ""
-        if valor:
-            entorno[nombre] = valor
-    entorno["PATH"] = path_seguro(ruta_path(), raiz)
+    """Entorno de git: el saneado común, sin GIT_* y con valores fijos."""
+    entorno = {k: v for k, v in entorno_saneado(ctx).items() if not k.upper().startswith("GIT_")}
     entorno.update(
         {
             "GIT_TERMINAL_PROMPT": "0",
@@ -189,8 +178,6 @@ def _entorno(ctx: Contexto) -> dict[str, str]:
             "LC_ALL": "C",
         }
     )
-    if ES_WINDOWS:
-        entorno["NoDefaultCurrentDirectoryInExePath"] = "1"
     return entorno
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -25,8 +26,30 @@ from panzuda.alcance import (
     sin_prefijo_opcion,
 )
 from panzuda.herramientas import Contexto, ErrorHerramienta, Herramienta
-from panzuda.herramientas.ejecucion import ejecutar_proceso, formatear_resultado
+from panzuda.herramientas.ejecucion import (
+    ENTORNO_EXCLUIR_DEFECTO,
+    ejecutar_proceso,
+    entorno_filtrado,
+    formatear_resultado,
+)
 from panzuda.herramientas.rutas import ES_WINDOWS, Confinamiento
+
+# Variables que hacen que un programa cargue código o bibliotecas (F10.1 §6.2, F5.6 §3, F12.1 §2.2).
+VARIABLES_QUITADAS = frozenset(
+    {
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "GCONV_PATH",
+        "BASH_ENV",
+        "ENV",
+        "NODE_OPTIONS",
+        "PERL5OPT",
+        "RUBYOPT",
+    }
+)
+LISTAS_BIBLIOTECAS = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH")
+VARIABLES_DE_CARGA = ("VIRTUAL_ENV", "PYTHONPATH", "NODE_PATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE")
 
 NOMBRE_MARCADOR = re.compile(r"[a-z_][a-z0-9_]*")
 NOMBRE_HERRAMIENTA = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -111,6 +134,10 @@ def sustituir(texto: str, valores: dict[str, str]) -> str:
 
 
 # --- Resolución del programa (§2.2 y §6.1 m-C, m-E) -------------------------------------------
+
+
+def es_absoluta(ruta: str) -> bool:
+    return _es_absoluta(ruta, ES_WINDOWS)
 
 
 def _es_absoluta(ruta: str, windows: bool) -> bool:
@@ -225,6 +252,48 @@ def path_seguro(valor: str, raiz: Path, windows: bool = ES_WINDOWS) -> str:
         if not confinamiento.contiene(real):
             seguras.append(entrada)
     return separador.join(seguras)
+
+
+def entorno_saneado(ctx: Contexto) -> dict[str, str]:
+    """Entorno sin secretos ni nada que cargue código del proyecto (F12.1 §2.2). Lo usan git y los hooks."""
+    raiz = ctx.confinamiento.raiz
+    entorno = entorno_filtrado(os.environ, ctx.entorno_nombres, (*ENTORNO_EXCLUIR_DEFECTO, *ctx.entorno_patrones))
+    for clave in list(entorno):
+        mayus = clave.upper()
+        valor = entorno[clave]
+        if mayus in VARIABLES_QUITADAS or mayus == "PATH":
+            del entorno[clave]
+        elif mayus in LISTAS_BIBLIOTECAS:
+            entorno[clave] = "" if ES_WINDOWS else path_seguro(valor, raiz)
+            if not entorno[clave]:
+                del entorno[clave]
+        elif mayus in VARIABLES_DE_CARGA and path_seguro(valor, raiz) != valor:
+            del entorno[clave]
+    entorno["PATH"] = path_seguro(ruta_path(), raiz)
+    if ES_WINDOWS:
+        entorno["NoDefaultCurrentDirectoryInExePath"] = "1"
+    return entorno
+
+
+def valor_de_opcion(arg: str) -> str:
+    """El valor de ``--x=<valor>``, o el propio argumento."""
+    return arg.split("=", 1)[1] if arg.startswith("-") and "=" in arg else arg
+
+
+def argumento_en_raiz(args: Iterable[str], raiz: Path) -> str | None:
+    """Primer argumento absoluto que cae en la raíz, exista o no (F5.6 n-2). Si no se puede saber, cae dentro."""
+    confinamiento = Confinamiento(raiz)
+    for arg in args:
+        valor = valor_de_opcion(arg)
+        # En Windows, "\\proyecto\\x" no es absoluta, pero sale de la raíz de la unidad.
+        if not es_absoluta(valor) and not Path(valor).root:
+            continue
+        try:
+            if confinamiento.contiene((raiz / valor).resolve()):
+                return arg
+        except (OSError, RuntimeError, ValueError):
+            return arg
+    return None
 
 
 def entorno_pasado(nombres: tuple[str, ...]) -> dict[str, str]:

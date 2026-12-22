@@ -83,6 +83,8 @@ async def cmd_privacidad(estado: repl.Estado, args: list[str]) -> None:
             fila(f"agente externo {rol.nombre}", rol.ubicacion)
     for nombre, decl in estado.config.mcp.items():
         fila(f"MCP {nombre}", decl.ubicacion)
+    for hook in estado.config.hooks:
+        fila(f"hook {hook.nombre}", hook.ubicacion)
 
 
 async def cmd_alcance(estado: repl.Estado, args: list[str]) -> None:

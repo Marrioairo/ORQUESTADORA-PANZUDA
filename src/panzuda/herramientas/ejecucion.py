@@ -221,15 +221,19 @@ async def ejecutar_proceso(
     entrada: bytes | None = None,
     separar_stderr: bool = False,
     entorno_extra: Mapping[str, str] | None = None,
+    entorno: Mapping[str, str] | None = None,
 ) -> ResultadoProceso:
     """Ejecuta ``argv`` sin shell (F5.5 §2.1): entorno filtrado, cwd en la raíz y árbol matado.
 
     ``entrada`` se escribe en stdin desde una tarea concurrente con la lectura, para no bloquearse si
-    el programa escribe antes de leer. ``entorno_extra`` se añade después del filtrado.
+    el programa escribe antes de leer. ``entorno_extra`` se añade después del filtrado;
+    ``entorno`` lo sustituye entero (F12.1 §2.2).
     """
-    patrones = (*ENTORNO_EXCLUIR_DEFECTO, *ctx.entorno_patrones)  # la configuración solo añade
-    entorno = entorno_filtrado(os.environ, ctx.entorno_nombres, patrones)
-    entorno.update(entorno_extra or {})
+    if entorno is not None and entorno_extra is not None:
+        raise ValueError("entorno y entorno_extra no se pueden dar a la vez")
+    if entorno is None:
+        patrones = (*ENTORNO_EXCLUIR_DEFECTO, *ctx.entorno_patrones)  # la configuración solo añade
+        entorno = {**entorno_filtrado(os.environ, ctx.entorno_nombres, patrones), **(entorno_extra or {})}
     extra: dict[str, Any] = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}  # type: ignore[attr-defined]
         if ES_WINDOWS
@@ -242,7 +246,7 @@ async def ejecutar_proceso(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE if separar_stderr else subprocess.STDOUT,
             cwd=str(ctx.confinamiento.raiz),
-            env=entorno,
+            env=dict(entorno),
             **extra,
         )
     except (ValueError, OSError) as e:
