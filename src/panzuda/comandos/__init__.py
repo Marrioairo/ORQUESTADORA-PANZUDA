@@ -34,8 +34,8 @@ def _resto(linea: str, partes: int) -> list[str]:
 
 
 def _comandos() -> list[Comando]:
-    from panzuda import comandos_git
-    from panzuda.comandos import cambios, inspeccion, modelo, seguridad, sesion
+    from panzuda import autonomo, comandos_git
+    from panzuda.comandos import cambios, inspeccion, modelo, plan, seguridad, sesion
 
     return [
         Comando(("/model",), lambda e, ln: modelo.cmd_model(e, _palabras(ln))),
@@ -58,6 +58,8 @@ def _comandos() -> list[Comando]:
         Comando(("/rama",), lambda e, ln: comandos_git.cmd_rama(e, _palabras(ln))),
         Comando(("/diff",), lambda e, ln: cambios.cmd_diff(e, _palabras(ln))),
         Comando(("/pruebas",), lambda e, ln: cambios.cmd_pruebas(e, _resto(ln, 2))),
+        Comando(("/plan",), lambda e, ln: plan.cmd_plan(e, "".join(_resto(ln, 1)))),
+        Comando(("/auto",), lambda e, ln: autonomo.cmd_auto(e, "".join(_resto(ln, 1)))),
     ]
 
 

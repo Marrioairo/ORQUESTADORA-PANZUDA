@@ -41,12 +41,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--sin-sesion", action="store_true", help="no guarda la sesión en disco")
     parser.add_argument("--timeout", type=float, metavar="S", help="con -p: tiempo máximo del turno en segundos")
+    parser.add_argument(
+        "--plan", action="store_true", help="con -p: modo plan (solo lee y devuelve un plan; no cambia nada)"
+    )
     parser.add_argument("--version", action="version", version=f"panzuda {__version__}")
     args = parser.parse_args(argv)
 
     error = Console(stderr=True, emoji=False)
     if args.timeout is not None and (args.tarea is None or not math.isfinite(args.timeout) or args.timeout <= 0):
         error.print("[bold red]--timeout:[/] solo con -p y mayor que 0.", highlight=False)
+        return EXIT_CONFIG
+    if args.plan and args.tarea is None:
+        error.print("[bold red]--plan:[/] --plan solo funciona con -p.", highlight=False)
         return EXIT_CONFIG
     if args.sin_sesion and args.resume is not None:
         error.print("[bold red]--resume[/] y [bold red]--sin-sesion[/] no se pueden combinar.", highlight=False)
@@ -129,6 +135,7 @@ def main(argv: list[str] | None = None) -> int:
 
         for aviso in config.avisos:  # pueden traer texto del archivo de sesión (raiz): se hace visible
             error.print(f"[yellow]Aviso:[/] {escape(visible(aviso))}", highlight=False)
+        estado.modo_plan = args.plan  # F11 §2.2: la restricción la aplica registro_activo()
         return ejecutar_sincrono(estado, tarea, args.timeout)
     try:
         return asyncio.run(bucle(estado))

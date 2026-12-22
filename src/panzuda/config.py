@@ -125,6 +125,9 @@ class Config:
     respaldo: list[str] = field(default_factory=list)
     # Tope de tiempo real esperando cuando fallan todos los de la cadena; 0 = sin espera (F4.6 §2.3).
     espera_respaldo_max_s: int = 1800
+    # Límites por defecto de /auto (F11 §2.3).
+    autonomo_max_turnos: int = 10
+    autonomo_max_minutos: int = 60
     # Roles de sub-agente del usuario, ya validados: {rol: {clave: valor}} (F5 §2.8).
     agentes: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Modelos que el agente puede pedir con el argumento ``modelo`` de delegar (F5 §2.2).
@@ -332,6 +335,8 @@ def cargar(ruta: Path | None = None) -> Config:
         "instrucciones_proyecto",
         "respaldo",
         "espera_respaldo_max_s",
+        "autonomo_max_turnos",
+        "autonomo_max_minutos",
         "agentes",
         "delegar_modelos",
         "herramientas_cli",
@@ -402,6 +407,11 @@ def cargar(ruta: Path | None = None) -> Config:
     if isinstance(espera, bool) or not isinstance(espera, int) or espera < 0:
         raise ErrorConfig(f"{ruta}: 'espera_respaldo_max_s' debe ser un entero ≥ 0 (segundos).")
     config.espera_respaldo_max_s = espera
+    for clave, maximo in (("autonomo_max_turnos", 50), ("autonomo_max_minutos", 1440)):
+        valor = datos.get(clave, getattr(config, clave))
+        if isinstance(valor, bool) or not isinstance(valor, int) or not 1 <= valor <= maximo:
+            raise ErrorConfig(f"{ruta}: '{clave}' debe ser un entero de 1 a {maximo}.")
+        setattr(config, clave, valor)
     for entrada in listas["delegar_modelos"]:
         try:
             separar_modelo(entrada, perfiles)

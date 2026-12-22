@@ -10,7 +10,7 @@ Escribes una tarea y el modelo la resuelve como agente:
 El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 
 ## Estado
-**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija. Desde F10.1, el modelo consulta **git** (estado, diff, log) y tú confirmas sus cambios con `/commit`, en una rama por tarea si quieres, o de forma automática con `/git auto on`.
+**Fase F8: alcance obligatorio y evidencias.** El modelo puede leer, buscar, editar y escribir archivos del directorio donde arrancas `panzuda`, nunca fuera de él, y ejecutar comandos allí. Cada escritura o comando pide tu permiso, salvo que lo cambies con `/permisos`. Las conversaciones se guardan paso a paso y se reanudan con `--resume`; `panzuda -p "tarea"` sirve para scripts. Desde F4.5 habla también con Claude y, si un proveedor se queda sin saldo o se cae, sigue con el siguiente de `respaldo` sin perder la tarea. Desde F5 puede **delegar** partes de una tarea en sub-agentes (planificador, trabajador y revisor Goldfish), cada uno con su modelo y sus herramientas. Desde F5.5 también delega en **tus propios agentes por CLI** (por ejemplo, los escritos en Go) y usa **herramientas de consola** que declaras en `config.toml` sin escribir código. Desde F5.6 se conecta a **servidores MCP** por stdio, por ejemplo Burp Suite, y sus herramientas pasan a ser herramientas de panzuda. Desde F8, las herramientas de **red** (escáneres, Burp) solo actúan contra un **alcance autorizado** que cargas tú, y cada llamada deja una **evidencia** encadenada. Desde F9, el **modo privado** impide que el código de un cliente salga hacia la nube. Desde F10 puedes ver y **deshacer** lo que cambió el agente, y un **bucle de pruebas** le devuelve los fallos para que los corrija. Desde F10.1, el modelo consulta **git** (estado, diff, log) y tú confirmas sus cambios con `/commit`, en una rama por tarea si quieres, o de forma automática con `/git auto on`. Desde F11, el **modo plan** investiga sin tocar nada y te propone un plan que apruebas, y el **modo autónomo** encadena turnos hacia un objetivo con límites de turnos y de tiempo.
 
 | Fase | Contenido |
 |---|---|
@@ -28,6 +28,8 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F9 | Modo privado por proyecto |
 | F10 | Registro de cambios, `/deshacer`, `/diff` y bucle de pruebas |
 | F10.1 | Integración con git: herramientas de lectura, `/commit`, auto-commit y `/rama` |
+| F11.0 | Bus de eventos y registro de comandos (interno) |
+| F11 | Modo plan (`/plan`, `-p --plan`) y modo autónomo (`/auto`) |
 | F6 | Integración con BUKI OS / Krishna Security |
 
 ## Documentos
@@ -183,6 +185,23 @@ Para trabajar con código o datos de clientes sin que salgan hacia una API en la
   - Un archivo editado también a mano entra entero, con aviso.
   - Riesgo residual: un sub-agente con un comando aprobado podría cambiar `.git/config` entre la comprobación y la llamada a git.
   - En Windows no se ha verificado que Git for Windows deje de buscar programas y DLL en el directorio actual.
+
+### Modo plan y modo autónomo (F11)
+- **`/plan`** activa el modo plan: el modelo solo recibe herramientas de lectura (también `git_diff` y `git_log`) y termina con una sección `## Plan`. **`/plan <tarea>`** lo activa y lanza el turno a la vez. El prompt muestra `[plan]`.
+  - **`/plan aprobar`** sale del modo y ejecuta el plan con todas las herramientas; **`/plan salir`** lo descarta. Para ajustar el plan, escribe otra petición sin salir.
+  - Las herramientas se restringen además del modo de permisos: `/permisos automatico` no da escritura dentro del modo plan, y `solo_lectura` sigue mandando después de aprobar.
+  - `/commit`, `/rama` y `/git` siguen funcionando, porque son tuyos; `/pruebas correr` no, porque ejecuta un comando.
+  - El modo plan no se guarda en la sesión: al reanudar o con `/sesion nueva`, vuelves al modo normal.
+- **`panzuda -p "tarea" --plan`** escribe el plan por stdout sin cambiar nada (`--plan` sin `-p` es un error).
+- **`/auto [N] <objetivo>`** encadena hasta N turnos (1-50) sin que escribas entre ellos. Cada turno conserva el bucle de pruebas y `/git auto on` (el commit lleva el objetivo como mensaje). Para:
+  - cuando el modelo termina con la línea `OBJETIVO CUMPLIDO` y las últimas pruebas pasan, o no hay bucle de pruebas;
+  - si un turno falla o lo cancelas con Ctrl+C;
+  - tras 2 turnos seguidos sin cambiar archivos, al llegar a N turnos o al pasar el tiempo máximo (se comprueba entre turnos: un turno largo puede pasarse).
+  - Si el modelo dice `OBJETIVO CUMPLIDO` con las pruebas fallando, no se acepta y se le pide que las arregle. Si el bucle de pruebas se paró sin confirmar que pasan, termina como «sin verificar».
+  - Límites por defecto en `config.toml`: `autonomo_max_turnos = 10` (1-50) y `autonomo_max_minutos = 60` (1-1440).
+  - **Nunca eleva permisos:** con `preguntar`, cada escritura o comando te sigue preguntando (te avisa al empezar). Para que avance solo, usa `/permisos automatico` o reglas `permitir`. No funciona en `solo_lectura` ni dentro del modo plan.
+  - **Límites conocidos:** «sin avances» solo ve los cambios de `editar` y `escribir_archivo`, así que un turno que solo cambia archivos con comandos o herramientas MCP cuenta como sin avances. Si las pruebas quedaron fallando y los turnos siguientes no cambian archivos, las pruebas no se repiten y el bucle acaba por «sin avances». El resumen final dice «al menos N archivos» porque el registro de cambios descarta los turnos más antiguos en sesiones largas.
+- En `-p`, agotar `--timeout` cuenta como fallo del turno, no como cancelación.
 
 ### Alcance, evidencias y hallazgos (F8 y F8.1)
 - **Qué es:** un archivo TOML que describe **qué puedes probar y cuándo**. Sin él, ninguna herramienta de red se ejecuta, en ningún modo de permisos, ni con reglas `permitir` ni con `t`.

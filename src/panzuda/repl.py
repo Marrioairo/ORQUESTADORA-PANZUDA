@@ -18,7 +18,7 @@ from typing import Literal, TypeVar
 from rich.console import Console
 from rich.markup import escape
 
-from panzuda import comandos, comandos_git, sesiones
+from panzuda import comandos, comandos_git, plan, sesiones
 from panzuda.alcance import Alcance, RegistroHuellas, cargar_alcance, ruta_huellas
 from panzuda.cambios import RegistroCambios
 from panzuda.config import (
@@ -47,7 +47,7 @@ from panzuda.conversacion import (
     sistema,
     truncar_extremos,
 )
-from panzuda.eventos import Bus, PruebasTerminadas, TurnoIniciado, TurnoTerminado
+from panzuda.eventos import Bus, PruebasTerminadas, TurnoCancelado, TurnoIniciado, TurnoTerminado
 from panzuda.evidencias import Evidencias
 from panzuda.git import EstadoGit
 from panzuda.herramientas import Contexto, ErrorHerramienta, Registro, registro_completo
@@ -101,6 +101,9 @@ Comandos:
   /deshacer                  revierte los archivos del último turno con cambios (repítelo para retroceder)
   /pruebas                   comando de pruebas del proyecto y bucle automático
   /pruebas correr | aceptar | comando <cmd> | auto [N|off]   ejecuta, acepta, fija o activa el bucle
+  /plan [tarea]              modo plan: el agente solo lee y propone un plan (con tarea, lo lanza ya)
+  /plan aprobar | salir      ejecuta el plan propuesto con todas las herramientas, o lo descarta
+  /auto [N] <objetivo>       modo autónomo: hasta N turnos seguidos hacia el objetivo (sin elevar permisos)
   /git                       repositorio git: rama, auto-commit y archivos de panzuda pendientes de commit
   /git auto on|off           commit automático de los archivos de panzuda tras cada turno con cambios
   /commit [mensaje]          commit de los archivos que cambió panzuda (sin mensaje, lo propone el modelo)
@@ -201,6 +204,11 @@ class Estado:
         # F11.0: bus de eventos de la sesión y contador de turnos (no se reinicia con /sesion nueva, §7.1).
         self.eventos = Bus()
         self.turnos = 0
+        # F11: modo plan (no se guarda en la sesión) y señales del último turno para /auto (§7.1, §7.2).
+        self.modo_plan = False
+        self.plan_pendiente: str | None = None
+        self.cancelado_en_turno = False
+        self.ultimo_texto = ""
         self._cargar_pruebas()
         # F4: sesión (se crea el archivo con el primer turno), instrucciones del proyecto y contexto.
         self.dir_sesiones = dir_sesiones
@@ -419,6 +427,7 @@ class Estado:
             )
         self.conversacion = self._nueva_conversacion()
         self.olvidar_cambios()
+        self.salir_plan()
         self.conversacion.historial = list(datos.historial)
         self.conversacion.resumen, self.conversacion.tarea = datos.resumen, datos.tarea
         self.ultimo_uso = None
@@ -457,6 +466,11 @@ class Estado:
         self.conversacion = self._nueva_conversacion()
         self.ultimo_uso = None
         self.olvidar_cambios()
+        self.salir_plan()
+
+    def salir_plan(self) -> None:
+        """Sale del modo plan y descarta el plan pendiente (/plan salir, /plan aprobar y cambio de sesión)."""
+        self.modo_plan, self.plan_pendiente = False, None
 
     def olvidar_cambios(self) -> None:
         """/sesion nueva y /sesion reanudar: el registro de cambios y la nota pendiente se vacían (F10 §2.2)."""
@@ -610,12 +624,16 @@ class Estado:
         )
 
     def registro_activo(self):  # type: ignore[no-untyped-def]
-        """En solo_lectura el modelo solo ve leer_archivo, listar y buscar: ni escritura, ni ejecución,
-        ni delegar (F5 §2.9: el modo más restrictivo no gasta tokens en otros modelos)."""
-        if self.politica.modo == "solo_lectura":
-            lectura = Registro([h for h in self.registro.filtrar(("lectura",)).todas() if h.nombre != "delegar"])
-            return sin_git(lectura)  # F10.1 §7
-        return self.registro
+        """Único punto que restringe lo que ve el modelo.
+
+        En solo_lectura, solo leer_archivo, listar y buscar: ni escritura, ni ejecución, ni delegar (F5 §2.9: el
+        modo más restrictivo no gasta tokens en otros modelos). En modo plan, toda la categoría lectura (también
+        git) salvo delegar (F11 §2.1, §7 M3); solo_lectura manda y el resultado es la intersección (§7 Minor 1).
+        """
+        if self.politica.modo != "solo_lectura" and not self.modo_plan:
+            return self.registro
+        lectura = Registro([h for h in self.registro.filtrar(("lectura",)).todas() if h.nombre != "delegar"])
+        return sin_git(lectura) if self.politica.modo == "solo_lectura" else lectura  # F10.1 §7
 
     def preparar(self, nombre: str, argumentos: dict[str, object]) -> tuple[str, Callable[[], bool] | None]:
         if nombre == "agente_externo":  # herramienta sintética del Delegador (F5.5 §2.6)
@@ -1009,14 +1027,20 @@ def detener_arrancados(estado: Estado) -> None:
 # --- Turno y bucle principal --------------------------------------------------------
 
 
-async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
+async def turno(estado: Estado, entrada: str, *, titulo: str | None = None) -> ResultadoTurno | None:
     """Un turno del usuario; si está activo y el turno cambió archivos, el bucle de pruebas (F10 §2.6) y,
     con /git auto, el commit de todo lo cambiado en el turno y sus rondas de corrección (F10.1 §6.1).
 
-    Emite TurnoIniciado y, pase lo que pase después, TurnoTerminado (F11.0 §7, §7.1)."""
+    Emite TurnoIniciado y, pase lo que pase después, TurnoTerminado (F11.0 §7, §7.1); si el turno se canceló,
+    TurnoCancelado justo antes (F11 §7.1 R2-M1). En modo plan, la entrada lleva el prefijo y, si el turno
+    termina bien, se propone el plan (F11 §2.1). ``titulo`` sustituye a la entrada en el auto-commit."""
     numero = estado.cambios.siguiente_numero()
     estado.turnos += 1
     id_ = estado.turnos
+    en_plan = estado.modo_plan
+    if en_plan:
+        entrada = plan.entrada_plan(entrada)
+    estado.cancelado_en_turno, estado.ultimo_texto = False, ""
     estado.eventos.emitir(TurnoIniciado(id_, entrada, "repl"))
     ok = False
     try:
@@ -1029,10 +1053,18 @@ async def turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
             and estado.comando_pruebas() is not None
         ):
             bien = await bucle_pruebas(estado)
-        await comandos_git.auto_commit_turno(estado, numero, bien, entrada)
+        await comandos_git.auto_commit_turno(estado, numero, bien, titulo or entrada)
         ok = bien
+        if en_plan and resultado is not None and resultado.ok:
+            plan.proponer(estado, id_, resultado.texto)
+            estado.consola.print(f"[cyan]{plan.AVISO_PLAN}[/]")
         return resultado
+    except asyncio.CancelledError:
+        estado.cancelado_en_turno = True
+        raise
     finally:
+        if estado.cancelado_en_turno:
+            estado.eventos.emitir(TurnoCancelado(id_))
         estado.eventos.emitir(TurnoTerminado(id_, ok))
 
 
@@ -1098,9 +1130,12 @@ async def _turno(estado: Estado, entrada: str) -> ResultadoTurno | None:
     estado.ultimo_uso = resultado.uso if resultado is not None and not cancelado else None
     estado.persistir()
     if cancelado:
+        estado.cancelado_en_turno = True  # F11 §7.1 R2-M1
         c.print("[yellow]Turno cancelado.[/] La respuesta parcial no se guardó en el historial.")
         return None
     assert resultado is not None
+    if resultado.ok:
+        estado.ultimo_texto = resultado.texto  # F11 §7.2 R3-M1: el del último sub-turno que terminó bien
     if resultado.error:
         mostrar_error(c, estado.redactor, resultado.error)
     elif resultado.uso:
@@ -1133,7 +1168,10 @@ async def _correr_pruebas(
         )
         return None, False
     if estado.registro_activo().obtener("ejecutar_comando") is None:
-        c.print("[yellow]El modo solo_lectura no ejecuta comandos; cambia el modo con /permisos.[/]")
+        if estado.modo_plan:
+            c.print("[yellow]El modo plan no ejecuta comandos: apruébalo con /plan aprobar o sal con /plan salir.[/]")
+        else:
+            c.print("[yellow]El modo solo_lectura no ejecuta comandos; cambia el modo con /permisos.[/]")
         return None, False
     comando_, timeout, _origen = activo
     pintor = Pintor(c, estado.redactor)
@@ -1174,6 +1212,8 @@ async def bucle_pruebas(estado: Estado) -> bool:
     while True:
         r, cancelado = await _correr_pruebas(estado)
         if r is None:
+            if cancelado:
+                estado.cancelado_en_turno = True  # F11 §7.1 R2-M1
             c.print("[yellow]Bucle de pruebas parado.[/]")
             return fin(not cancelado, "paradas")
         if not r.ejecutada:
@@ -1324,11 +1364,15 @@ async def bucle(estado: Estado) -> int:
         await estado.cerrar_mcp()  # nunca lanza: va la última
 
 
+def texto_prompt(estado: Estado) -> str:
+    return f"{'[plan] ' if estado.modo_plan else ''}[{estado.etiqueta}] > "
+
+
 async def _leer_ordenes(estado: Estado, sesion: object) -> int:
     c = estado.consola
     while True:
         try:
-            linea = await sesion.prompt_async(f"[{estado.etiqueta}] > ")  # type: ignore[attr-defined]
+            linea = await sesion.prompt_async(texto_prompt(estado))  # type: ignore[attr-defined]
         except KeyboardInterrupt:
             continue
         except EOFError:
