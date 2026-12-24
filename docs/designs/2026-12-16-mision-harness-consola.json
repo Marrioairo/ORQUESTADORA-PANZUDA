@@ -6,7 +6,7 @@
     "estado": "F0 completada: spec docs/designs/2026-12-16-harness-consola.md aprobada por el usuario (2026-12-16). Siguiente: F1.",
     "protocolo": "Protocolo de Factoría Spec-First y Modelo Elephant-Goldfish (EGM)",
     "repositorio": "https://github.com/Marrioairo/ORQUESTADORA-PANZUDA",
-    "proyecto_de_origen": "Marrioairo/TOOLS-firm (BUKI OS / Krishna Security): ahí se detectó el error y se redactó esta misión.",
+    "proyecto_de_origen": "Marrioairo/TOOLS-firm (Negrita OS / Krishna Security): ahí se detectó el error y se redactó esta misión.",
     "comando": "panzuda"
   },
   "diagnostico_del_error": {
@@ -27,7 +27,7 @@
       "Llamadas de un solo turno (sin historial de conversación).",
       "Sin tool calling ni streaming.",
       "Tiempos máximos de 12 s (Ollama) y 20 s (API): insuficientes para un agente.",
-      "Si no hay modelo, responde con 'BUKI Offline Heuristics' como si fuera un modelo: el nuevo harness no debe hacer eso.",
+      "Si no hay modelo, responde con 'Negrita Offline Heuristics' como si fuera un modelo: el nuevo harness no debe hacer eso.",
       "Reutilizable: is_secure_endpoint (API key solo por HTTPS salvo loopback) y la idea de proveedor OpenAI-compatible."
     ],
     "equipo": "Windows 11, 16 GB de RAM (94,7 % en uso durante la última misión), Python 3.14. Limita los modelos locales a ~7-8B cuantizados o a usar API."
@@ -127,7 +127,7 @@
     {
       "id": "RNF-02",
       "titulo": "Plataformas",
-      "detalle": "Windows 11 (PowerShell) y Linux (BUKI OS / Debian 12). Python 3.11 o superior."
+      "detalle": "Windows 11 (PowerShell) y Linux (Negrita OS / Debian 12). Python 3.11 o superior."
     },
     {
       "id": "RNF-03",
@@ -229,10 +229,10 @@
     },
     {
       "fase": "F6",
-      "nombre": "Integración con BUKI/Krishna",
+      "nombre": "Integración con Negrita OS/Krishna",
       "entregables": [
-        "Herramientas: auditoría local, estado de BUKI Shield, consulta de la bóveda",
-        "Comando en la ISO de BUKI OS"
+        "Herramientas: auditoría local, estado de Negrita Shield, consulta de la bóveda",
+        "Comando en la ISO de Negrita OS"
       ],
       "criterio_de_aceptacion": "Desde el harness, el modelo audita el equipo, interpreta el informe y propone acciones; el usuario aprueba cada acción."
     }
@@ -245,7 +245,7 @@
         "Carpeta nueva en este repositorio (p. ej. agent/)",
         "Repositorio nuevo independiente"
       ],
-      "recomendacion": "Repositorio nuevo: el harness es independiente de BUKI OS y la integración llega en F6.",
+      "recomendacion": "Repositorio nuevo: el harness es independiente de Negrita OS y la integración llega en F6.",
       "resuelta": "Repositorio nuevo independiente: Marrioairo/ORQUESTADORA-PANZUDA (decisión del usuario, 2026-12-16)."
     },
     {

@@ -22,7 +22,7 @@
     "licencia": "AGPL-3.0",
     "estado_del_repositorio": "Incierto. Varias fuentes dicen que el autor original retiró el repositorio público; existen copias y forks (p. ej. pkg.go.dev/github.com/Zeerg/artex)."
   },
-  "por_que_es_relevante": "Su arquitectura (planificador que reparte pasos a agentes trabajadores, con permisos humanos sobre lo peligroso) es casi idéntica a la del harness que define este repositorio y al enjambre Krishna de BUKI OS. Sirve como referencia para D3.",
+  "por_que_es_relevante": "Su arquitectura (planificador que reparte pasos a agentes trabajadores, con permisos humanos sobre lo peligroso) es casi idéntica a la del harness que define este repositorio y al enjambre Krishna de Negrita OS. Sirve como referencia para D3.",
   "avisos": [
     {
       "tipo": "licencia",
@@ -59,7 +59,7 @@
     },
     {
       "concepto_artex": "Acciones sensibles bloqueadas hasta aprobación humana",
-      "donde_encaja": "Modo de permisos del harness; BUKI ya tiene termsafe, tokens por entorno/cabecera, modo supervisado y bóveda",
+      "donde_encaja": "Modo de permisos del harness; Negrita OS ya tiene termsafe, tokens por entorno/cabecera, modo supervisado y bóveda",
       "decision_relacionada": "D6"
     }
   ],

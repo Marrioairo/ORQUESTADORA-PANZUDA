@@ -15,7 +15,7 @@
 5. **Modo no interactivo (`-p`)** para scripts, con los códigos de salida de §7 de la spec general.
 
 ### 1.2 Qué no entra
-- Sub-agentes (F5) y BUKI/Krishna (F6).
+- Sub-agentes (F5) y Negrita OS/Krishna (F6).
 - Compactación automática sin pedirla: el harness solo **propone** `/compactar`.
 - Cifrado de las sesiones en disco. Se protegen con permisos de archivo (§2.4) y con la redacción de secretos.
 

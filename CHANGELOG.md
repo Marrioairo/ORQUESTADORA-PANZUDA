@@ -2,6 +2,13 @@
 
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [Sin publicar] · F6.1: Krishna
+### Añadido
+- `ejemplos/krishna-windows.toml` y `ejemplos/krishna-linux.toml`: cuatro herramientas de solo lectura que consultan la auditoría, el Shield y la bóveda de Krishna Security. No cambia el código de panzuda.
+
+### Cambiado
+- La documentación usa el nombre actual del sistema: Negrita OS.
+
 ## [0.18.0] - 2026-12-22 · F12.1: hooks
 Spec: `docs/designs/2026-12-22-f121-hooks.md`.
 

@@ -32,7 +32,7 @@ El modelo también puede delegar en sub-agentes, cada uno con su propio modelo.
 | F11 | Modo plan (`/plan`, `-p --plan`) y modo autónomo (`/auto`) |
 | F12 | Skills: catálogo en el prompt y herramienta `skill` (`/skills`) |
 | F12.1 | Hooks: programas del usuario antes y después de una herramienta y al terminar un turno (`/hooks`) |
-| F6 | Integración con BUKI OS / Krishna Security |
+| F6 | Integración con Negrita OS / Krishna Security |
 
 ## Documentos
 - [`docs/designs/2026-12-16-mision-harness-consola.json`](docs/designs/2026-12-16-mision-harness-consola.json): misión, requisitos, ruta y decisiones D1–D8.
