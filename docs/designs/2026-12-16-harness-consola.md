@@ -373,7 +373,7 @@ Estas precisiones no amplían ningún permiso; donde la spec dejaba margen, elig
   - Roles predefinidos: planificador, trabajador y revisor Goldfish.
   - Ejecución en paralelo con `asyncio.gather` y un límite configurable.
 - **Coste (RF-12).** Uso de tokens por modelo en el log de la sesión. El coste se estima solo si el perfil declara precios.
-- **Integración con BUKI/Krishna (F6).** La auditoría, BUKI Shield y la bóveda se expondrán como herramientas.
+- **Integración con Negrita OS/Krishna (F6).** La auditoría, Negrita Shield y la bóveda se expondrán como herramientas.
 
 ## 9. Pruebas (RNF-04)
 

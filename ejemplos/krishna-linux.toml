@@ -1,0 +1,31 @@
+# Herramientas de Krishna para Panzuda (F6.1): consultas de solo lectura sobre ESTE equipo.
+# Copia estas tablas en tu config.toml y ajusta las dos rutas. Úsalas desde una carpeta que no sea
+# la de TOOLS-firm: allí están denegadas a propósito, porque el modelo podría editar lo que ejecutan.
+# La respuesta va al proveedor del modelo: incluye puertos, nombres de proceso y hallazgos.
+# Contrato JSON: docs/designs/2026-12-24-krishna-datos.md en TOOLS-firm.
+
+[herramientas_cli.krishna_auditoria]
+descripcion = "Audita este equipo: nota 0-100, puertos en escucha y hallazgos. Si completa es false, la nota no vale."
+comando = ["/usr/bin/python3", "-BEs", "/usr/share/negrita/krishna.py", "datos", "auditoria"]
+timeout_s = 60
+
+[herramientas_cli.krishna_escudo]
+descripcion = "Estado en vivo de las medidas de Negrita Shield. 'desconocida' no significa inactiva: falta permiso para comprobarla."
+comando = ["/usr/bin/python3", "-BEs", "/usr/share/negrita/krishna.py", "datos", "escudo"]
+timeout_s = 60
+
+[herramientas_cli.krishna_boveda]
+descripcion = "Integridad de la bóveda y las 50 misiones más recientes. Si integridad no es OK, avisa y no des cifras."
+comando = ["/usr/bin/python3", "-BEs", "/usr/share/negrita/krishna.py", "datos", "boveda"]
+timeout_s = 30
+entorno_pasar = ["KRISHNA_VAULT_KEY"]   # solo si sellas la bóveda con clave
+
+[herramientas_cli.krishna_mision]
+descripcion = "Detalle de una misión de la bóveda por su ID, tal como lo da krishna_boveda."
+comando = ["/usr/bin/python3", "-BEs", "/usr/share/negrita/krishna.py", "datos", "mision", "{id}"]
+timeout_s = 30
+entorno_pasar = ["KRISHNA_VAULT_KEY"]   # solo si sellas la bóveda con clave
+
+[herramientas_cli.krishna_mision.parametros.id]
+descripcion = "ID de la misión"
+patron = "KS-MISSION-[0-9A-F]{12}"

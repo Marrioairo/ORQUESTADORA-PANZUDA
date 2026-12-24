@@ -52,6 +52,6 @@ Si una tarea te lleva hacia cualquiera de esas cosas, para y pregunta al usuario
 
 ## Convenciones
 - Idioma de documentación, commits e informes: español.
-- Plataformas objetivo: Windows 11 (PowerShell) y Linux (Debian 12 / BUKI OS).
+- Plataformas objetivo: Windows 11 (PowerShell) y Linux (Debian 12 / Negrita OS).
 - Lenguaje de implementación: pendiente de la decisión D5 (recomendado: Python 3.11+).
 - Saltos de línea: LF en todo, salvo `*.ps1` y `*.bat` (ver `.gitattributes`).
